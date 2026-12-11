@@ -16,8 +16,8 @@ describe("createQueueProcessor", () => {
 
   const createRegistry = (
     jobProcessor: JobProcessorInterface | null,
-    metadata: string | JobProcessorMetadata = JOB_NAME,
-    queueNames: string[] = [DEFAULT_QUEUE, "notifications"],
+    metadata: string | JobProcessorMetadata,
+    queues: Map<string, Queue>,
   ) => {
     const provider = { instance: jobProcessor }
 
@@ -25,10 +25,6 @@ describe("createQueueProcessor", () => {
       getProviders: jest.fn().mockReturnValue(jobProcessor ? [provider] : []),
       getMetadataByDecorator: jest.fn().mockReturnValue(metadata),
     } as unknown as DiscoveryService
-
-    const queues = new Map<string, Queue>(
-      queueNames.map((name) => [name, {} as Queue]),
-    )
 
     return new JobRegistryService(discoveryService, queues)
   }
@@ -48,6 +44,7 @@ describe("createQueueProcessor", () => {
     queueName = DEFAULT_QUEUE,
     concurrency,
     queueOverrides = {},
+    otherQueueOverrides = {},
     options,
   }: {
     jobProcessor?: JobProcessorInterface | null
@@ -55,6 +52,7 @@ describe("createQueueProcessor", () => {
     queueName?: string
     concurrency?: number
     queueOverrides?: Partial<Queue>
+    otherQueueOverrides?: Partial<Queue>
     options?: QueueModuleOptions
   } = {}) => {
     const processorClass = createQueueProcessor({
@@ -62,9 +60,19 @@ describe("createQueueProcessor", () => {
       concurrency,
     })
     const queue = createQueue(queueOverrides)
-    const registry = createRegistry(jobProcessor, metadata)
+    const otherQueue = createQueue(otherQueueOverrides)
+    const otherQueueName =
+      queueName === DEFAULT_QUEUE ? "notifications" : DEFAULT_QUEUE
+    const registry = createRegistry(
+      jobProcessor,
+      metadata,
+      new Map([
+        [queueName, queue],
+        [otherQueueName, otherQueue],
+      ]),
+    )
     const processor = new processorClass(registry, queue, options)
-    return { processor, processorClass, queue }
+    return { processor, processorClass, queue, otherQueue }
   }
 
   const makeJob = (overrides: Partial<Job> = {}): Job =>
@@ -196,17 +204,20 @@ describe("createQueueProcessor", () => {
       await expect(processor.process(makeJob())).resolves.toBeUndefined()
     })
 
-    it("does not process jobs registered on another queue", async () => {
+    it("processes a job that arrives on a queue other than its registered one", async () => {
       const jobProcessor: JobProcessorInterface = {
         process: jest.fn().mockResolvedValue(undefined),
       }
-      const { processor } = createProcessor({
+      const { processor, queue } = createProcessor({
         jobProcessor,
         metadata: { name: JOB_NAME, queue: "notifications" },
       })
+      const job = makeJob()
 
-      await expect(processor.process(makeJob())).resolves.toBeUndefined()
-      expect(jobProcessor.process).not.toHaveBeenCalled()
+      await processor.process(job, "lock-token")
+
+      expect(jobProcessor.process).toHaveBeenCalledWith(job, "lock-token")
+      expect(queue.removeJobScheduler).not.toHaveBeenCalled()
     })
 
     it("processes jobs registered on its own named queue", async () => {
@@ -221,6 +232,137 @@ describe("createQueueProcessor", () => {
 
       await processor.process(makeJob())
 
+      expect(jobProcessor.process).toHaveBeenCalledTimes(1)
+    })
+  })
+
+  describe("cron runs", () => {
+    const CRON = "*/5 * * * *"
+    const cronJob = (overrides: Partial<Job> = {}) =>
+      makeJob({
+        id: "repeat:my-job:1000",
+        repeatJobKey: JOB_NAME,
+        ...overrides,
+      })
+    const activeRun = (overrides: Partial<Job> = {}) =>
+      ({ id: "repeat:my-job:1000", name: JOB_NAME, ...overrides }) as Job
+
+    it("runs when it is the only active run of its job", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON },
+        queueOverrides: {
+          getActive: jest
+            .fn()
+            .mockResolvedValue([activeRun(), activeRun({ name: "other-job" })]),
+        },
+      })
+
+      await processor.process(cronJob())
+
+      expect(jobProcessor.process).toHaveBeenCalledTimes(1)
+    })
+
+    it("is skipped while another run of the job is active on its queue", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON },
+        queueOverrides: {
+          getActive: jest
+            .fn()
+            .mockResolvedValue([
+              activeRun(),
+              activeRun({ id: "repeat:my-job:700" }),
+            ]),
+        },
+      })
+
+      await processor.process(cronJob())
+
+      expect(jobProcessor.process).not.toHaveBeenCalled()
+    })
+
+    it("is skipped while a run with the same id is active on another queue", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON },
+        queueOverrides: {
+          getActive: jest.fn().mockResolvedValue([activeRun()]),
+        },
+        otherQueueOverrides: {
+          getActive: jest.fn().mockResolvedValue([activeRun()]),
+        },
+      })
+
+      await processor.process(cronJob())
+
+      expect(jobProcessor.process).not.toHaveBeenCalled()
+    })
+
+    it("runs on the queue it arrives on and removes the scheduler left there", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor, queue, otherQueue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON, queue: "notifications" },
+        queueOverrides: {
+          getActive: jest.fn().mockResolvedValue([activeRun()]),
+        },
+      })
+
+      await processor.process(cronJob())
+
+      expect(queue.removeJobScheduler).toHaveBeenCalledWith(JOB_NAME)
+      expect(otherQueue.removeJobScheduler).not.toHaveBeenCalled()
+      expect(jobProcessor.process).toHaveBeenCalledTimes(1)
+    })
+
+    it("still runs when the leftover scheduler cannot be removed", async () => {
+      const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {})
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON, queue: "notifications" },
+        queueOverrides: {
+          removeJobScheduler: jest
+            .fn()
+            .mockRejectedValue(new Error("redis is down")),
+        },
+      })
+
+      await processor.process(cronJob())
+
+      expect(jobProcessor.process).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('leftover scheduler "my-job"'),
+        expect.any(Error),
+      )
+    })
+
+    it("keeps the scheduler of a cron run on its registered queue", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON },
+      })
+
+      await processor.process(cronJob())
+
+      expect(queue.removeJobScheduler).not.toHaveBeenCalled()
       expect(jobProcessor.process).toHaveBeenCalledTimes(1)
     })
   })

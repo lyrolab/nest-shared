@@ -27,7 +27,13 @@ export abstract class BaseQueueProcessor
 
   async process(job: Job, token?: string) {
     const registration = this.registry.getJob(job.name)
-    if (!registration?.instance || registration.queue !== this.queueName) return
+    if (!registration?.instance) return
+
+    // A job enqueued before its processor moved to another queue still arrives
+    // here: it runs where it arrives, so a queue change loses no job.
+    if (registration.queue !== this.queueName && job.repeatJobKey) {
+      await this.removeLeftoverScheduler(job.repeatJobKey)
+    }
 
     const shouldProcess = await this.shouldProcessJob(job)
     if (!shouldProcess) return
@@ -80,15 +86,43 @@ export abstract class BaseQueueProcessor
     )
   }
 
+  /**
+   * A cron run that arrives on a queue its job no longer belongs to proves a
+   * scheduler is still producing runs here: a process running the previous
+   * release wrote it back, or a BullMQ release older than the installed one
+   * re-added it when it picked up a waiting run.
+   */
+  private async removeLeftoverScheduler(schedulerKey: string) {
+    try {
+      await this.queue.removeJobScheduler(schedulerKey)
+    } catch (error) {
+      console.warn(
+        `[${this.queueName}] Could not remove leftover scheduler "${schedulerKey}"`,
+        error,
+      )
+    }
+  }
+
+  /**
+   * A cron run is skipped while another run of the same job is active on any
+   * queue of the module, so a job that changes queue never overlaps itself.
+   */
   private async shouldProcessJob(job: Job) {
     if (!job.repeatJobKey) return true
 
-    const activeJobs = await this.queue.getActive()
-    const activeJobsOfSameType = activeJobs.filter(
-      (activeJob: Job) =>
-        activeJob.name === job.name && activeJob.id !== job.id,
+    const activeRunsPerQueue = await Promise.all(
+      [...this.registry.getQueues()].map(async ([queueName, queue]) => {
+        const activeJobs = await queue.getActive()
+        return activeJobs.filter(
+          (activeJob: Job) =>
+            activeJob.name === job.name &&
+            // Scheduler job ids repeat across queues, so only the run on this
+            // queue with this id is the job itself.
+            !(queueName === this.queueName && activeJob.id === job.id),
+        ) as Job[]
+      }),
     )
 
-    return activeJobsOfSameType.length === 0
+    return activeRunsPerQueue.every((activeRuns) => activeRuns.length === 0)
   }
 }

@@ -107,7 +107,19 @@ SharedQueueModule.forRootAsync({
 
 Schedulers are upserted on the job's queue at startup. Stale schedulers are cleaned up when a job's cron pattern changes or when the job moves to another queue; schedulers with names the module does not know are left untouched.
 
+A cron run is skipped while another run of the same job is active on any queue of the module.
+
 Cron runs are created with `removeOnComplete: { count: 100 }` and `removeOnFail: { age: 7 days, count: 1000 }`, so a frequent schedule does not grow Redis memory without bound. BullMQ applies these limits to the queue's whole completed and failed sets when a cron run finishes, so they also trim older non-cron jobs on the same queue.
+
+## Moving a job to another queue
+
+Change the `queue` field of the decorator and deploy; nothing else is needed, and old and new processes can run side by side during the rollout:
+
+- New jobs are enqueued on the new queue.
+- Jobs already waiting, delayed or retrying on the previous queue run there: a worker runs every job whose name the module knows, on whatever queue the job arrives.
+- A cron job's scheduler is created on the new queue at startup and removed from the previous one. If a run still arrives on the previous queue (a process on the previous release wrote the scheduler back), that run is processed and the scheduler is removed again.
+
+Keep the previous queue declared in `queues` until it is empty: a queue without a worker keeps its jobs but never runs them.
 
 ## Telemetry
 
