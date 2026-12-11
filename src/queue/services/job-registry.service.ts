@@ -32,6 +32,10 @@ export class JobRegistryService {
     return this.load().get(name)
   }
 
+  getQueues(): ReadonlyMap<string, Queue> {
+    return this.queues
+  }
+
   resolveQueueName(name: string): string {
     return this.load().get(name)?.queue ?? DEFAULT_QUEUE
   }
