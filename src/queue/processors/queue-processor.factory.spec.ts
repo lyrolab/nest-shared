@@ -331,5 +331,45 @@ describe("createQueueProcessor", () => {
 
       expect(queue.removeJobScheduler).not.toHaveBeenCalled()
     })
+
+    it("ignores undefined scheduler entries left behind by evicted Redis hashes", async () => {
+      const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {})
+      try {
+        const { processor, queue } = createProcessor({
+          jobProcessor,
+          metadata: { name: JOB_NAME, cron: "*/5 * * * *" },
+          queueOverrides: {
+            getJobSchedulers: jest
+              .fn()
+              .mockResolvedValue([
+                undefined,
+                { key: "stale-key", name: JOB_NAME, pattern: "0 0 * * *" },
+              ]),
+          },
+        })
+
+        await processor.onModuleInit()
+
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining(
+            "1 BullMQ scheduler(s) with missing metadata",
+          ),
+        )
+        expect(queue.removeJobScheduler).toHaveBeenCalledWith("stale-key")
+        expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+          JOB_NAME,
+          { pattern: "*/5 * * * *" },
+          {
+            name: JOB_NAME,
+            opts: {
+              removeOnComplete: { count: 100 },
+              removeOnFail: { age: 7 * 24 * 3600, count: 1000 },
+            },
+          },
+        )
+      } finally {
+        warnSpy.mockRestore()
+      }
+    })
   })
 })
