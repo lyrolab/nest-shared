@@ -44,8 +44,15 @@ export abstract class BaseQueueProcessor
   private async syncSchedulers() {
     const schedulers = await this.queue.getJobSchedulers()
 
+    const missingCount = schedulers.filter((scheduler) => !scheduler).length
+    if (missingCount > 0) {
+      console.warn(
+        `[${this.queueName}] Skipping ${missingCount} BullMQ scheduler(s) with missing metadata (check Redis eviction policy)`,
+      )
+    }
+
     const staleSchedulers = schedulers.filter((scheduler) => {
-      if (!scheduler.name) return false
+      if (!scheduler?.name) return false
       const registration = this.registry.getJob(scheduler.name)
       if (!registration) return false
       if (registration.queue !== this.queueName) return true
