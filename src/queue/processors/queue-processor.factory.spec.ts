@@ -155,6 +155,17 @@ describe("createQueueProcessor", () => {
       ).toBeUndefined()
     })
 
+    it("passes on a concurrency of 0, which BullMQ refuses to start with", () => {
+      const { processorClass } = createProcessor({
+        queueName: DEFAULT_QUEUE,
+        options: { concurrency: 0 },
+      })
+
+      expect(Reflect.getMetadata(WORKER_METADATA_KEY, processorClass)).toEqual({
+        concurrency: 0,
+      })
+    })
+
     it("sets no worker metadata without concurrency or telemetry", () => {
       const { processorClass } = createProcessor({
         queueName: "notifications",
@@ -326,6 +337,11 @@ describe("createQueueProcessor", () => {
       })
     const activeRun = (overrides: Partial<Job> = {}) =>
       ({ id: "repeat:my-job:1000", name: JOB_NAME, ...overrides }) as Job
+    const scheduledOnItsQueue = {
+      getJobSchedulers: jest
+        .fn()
+        .mockResolvedValue([{ key: JOB_NAME, name: JOB_NAME, pattern: CRON }]),
+    }
 
     it("runs when it is the only active run of its job", async () => {
       const jobProcessor: JobProcessorInterface = {
@@ -455,12 +471,80 @@ describe("createQueueProcessor", () => {
         queueOverrides: {
           getActive: jest.fn().mockResolvedValue([activeRun()]),
         },
+        otherQueueOverrides: scheduledOnItsQueue,
       })
 
       await processor.process(cronJob())
 
       expect(queue.removeJobScheduler).toHaveBeenCalledWith(JOB_NAME)
       expect(otherQueue.removeJobScheduler).not.toHaveBeenCalled()
+      expect(jobProcessor.process).toHaveBeenCalledTimes(1)
+    })
+
+    it("keeps the scheduler left there while the job's own queue has none", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON, queue: "notifications" },
+      })
+
+      await processor.process(cronJob())
+
+      expect(queue.removeJobScheduler).not.toHaveBeenCalled()
+      expect(jobProcessor.process).toHaveBeenCalledTimes(1)
+    })
+
+    it("removes the scheduler left there by a job that is no longer a cron job", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, queue: "notifications" },
+      })
+
+      await processor.process(cronJob())
+
+      expect(queue.removeJobScheduler).toHaveBeenCalledWith(JOB_NAME)
+      expect(jobProcessor.process).toHaveBeenCalledTimes(1)
+    })
+
+    it("keeps the scheduler left there and still runs when its own queue cannot be read", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON, queue: "notifications" },
+        otherQueueOverrides: {
+          getJobSchedulers: jest
+            .fn()
+            .mockRejectedValue(new Error("redis is down")),
+        },
+      })
+
+      await processor.process(cronJob())
+
+      expect(queue.removeJobScheduler).not.toHaveBeenCalled()
+      expect(jobProcessor.process).toHaveBeenCalledTimes(1)
+    })
+
+    it("runs when BullMQ lists a finished run as undefined among the active ones", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON },
+        queueOverrides: {
+          getActive: jest.fn().mockResolvedValue([undefined, activeRun()]),
+        },
+      })
+
+      await processor.process(cronJob())
+
       expect(jobProcessor.process).toHaveBeenCalledTimes(1)
     })
 
@@ -476,6 +560,7 @@ describe("createQueueProcessor", () => {
             .fn()
             .mockRejectedValue(new Error("redis is down")),
         },
+        otherQueueOverrides: scheduledOnItsQueue,
       })
 
       await processor.process(cronJob())
@@ -570,14 +655,23 @@ describe("createQueueProcessor", () => {
       )
     })
 
-    it("removes a scheduler for a job that moved to another queue", async () => {
+    const movedJob = {
+      name: JOB_NAME,
+      cron: "*/5 * * * *",
+      queue: "notifications",
+    }
+    const scheduledOnNotifications = {
+      getJobSchedulers: jest
+        .fn()
+        .mockResolvedValue([
+          { key: JOB_NAME, name: JOB_NAME, pattern: "*/5 * * * *" },
+        ]),
+    }
+
+    it("removes a scheduler for a job that another process scheduled on its new queue", async () => {
       const { processor, queue } = createProcessor({
         jobProcessor,
-        metadata: {
-          name: JOB_NAME,
-          cron: "*/5 * * * *",
-          queue: "notifications",
-        },
+        metadata: movedJob,
         queueOverrides: {
           getJobSchedulers: jest
             .fn()
@@ -585,12 +679,184 @@ describe("createQueueProcessor", () => {
               { key: "moved-key", name: JOB_NAME, pattern: "*/5 * * * *" },
             ]),
         },
+        otherQueueOverrides: scheduledOnNotifications,
       })
 
       await processor.onApplicationBootstrap()
 
       expect(queue.removeJobScheduler).toHaveBeenCalledWith("moved-key")
       expect(queue.upsertJobScheduler).not.toHaveBeenCalled()
+    })
+
+    it("keeps a moved job's scheduler while its new queue has none", async () => {
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: movedJob,
+        queueOverrides: {
+          getJobSchedulers: jest
+            .fn()
+            .mockResolvedValue([
+              { key: JOB_NAME, name: JOB_NAME, pattern: "*/5 * * * *" },
+            ]),
+        },
+      })
+
+      await processor.onApplicationBootstrap()
+
+      expect(queue.removeJobScheduler).not.toHaveBeenCalled()
+    })
+
+    it("keeps a moved job's scheduler when its new queue cannot be read", async () => {
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: movedJob,
+        queueOverrides: {
+          getJobSchedulers: jest
+            .fn()
+            .mockResolvedValue([
+              { key: JOB_NAME, name: JOB_NAME, pattern: "*/5 * * * *" },
+            ]),
+        },
+        otherQueueOverrides: {
+          getJobSchedulers: jest
+            .fn()
+            .mockRejectedValue(new Error("redis is down")),
+        },
+      })
+
+      await processor.onApplicationBootstrap()
+
+      expect(queue.removeJobScheduler).not.toHaveBeenCalled()
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('the scheduler of "my-job"'),
+      )
+    })
+
+    it("removes a moved job's scheduler whose Redis hash is gone", async () => {
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: movedJob,
+        queueOverrides: {
+          getJobSchedulers: jest
+            .fn()
+            .mockResolvedValue([{ key: JOB_NAME, name: undefined }]),
+        },
+        otherQueueOverrides: scheduledOnNotifications,
+      })
+
+      await processor.onApplicationBootstrap()
+
+      expect(queue.removeJobScheduler).toHaveBeenCalledWith(JOB_NAME)
+    })
+
+    it("removes the scheduler of a job that moved and is no longer a cron job", async () => {
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, queue: "notifications" },
+        queueOverrides: {
+          getJobSchedulers: jest
+            .fn()
+            .mockResolvedValue([
+              { key: JOB_NAME, name: JOB_NAME, pattern: "*/5 * * * *" },
+            ]),
+        },
+      })
+
+      await processor.onApplicationBootstrap()
+
+      expect(queue.removeJobScheduler).toHaveBeenCalledWith(JOB_NAME)
+    })
+
+    describe("a job moved between two queues this process consumes", () => {
+      const leftOnPreviousQueue = () =>
+        jest
+          .fn()
+          .mockResolvedValue([
+            { key: JOB_NAME, name: JOB_NAME, pattern: "*/5 * * * *" },
+          ])
+
+      const createBothProcessors = (
+        upsertOnNewQueue: Queue["upsertJobScheduler"],
+      ) => {
+        const previousQueue = createQueue({
+          getJobSchedulers: leftOnPreviousQueue(),
+        })
+        const newQueue = createQueue({ upsertJobScheduler: upsertOnNewQueue })
+        const registry = createRegistry(
+          jobProcessor,
+          movedJob,
+          new Map([
+            [DEFAULT_QUEUE, previousQueue],
+            ["notifications", newQueue],
+          ]),
+        )
+        const runner = new JobRunnerService(registry)
+        const processorOf = (name: string, queue: Queue) =>
+          new (createQueueProcessor({ name }))(registry, queue, runner)
+
+        return {
+          previousQueue,
+          previous: processorOf(DEFAULT_QUEUE, previousQueue),
+          next: processorOf("notifications", newQueue),
+        }
+      }
+
+      it("removes the previous scheduler only once the new one is written", async () => {
+        let written = () => undefined as void
+        const upsert = jest.fn(
+          () => new Promise<void>((resolve) => (written = resolve)),
+        ) as unknown as Queue["upsertJobScheduler"]
+        const { previous, next, previousQueue } = createBothProcessors(upsert)
+
+        const started = Promise.all([
+          previous.onApplicationBootstrap(),
+          next.onApplicationBootstrap(),
+        ])
+        await new Promise(setImmediate)
+        expect(upsert).toHaveBeenCalledTimes(1)
+        expect(previousQueue.removeJobScheduler).not.toHaveBeenCalled()
+
+        written()
+        await started
+
+        expect(previousQueue.removeJobScheduler).toHaveBeenCalledWith(JOB_NAME)
+      })
+
+      it("keeps the previous scheduler when the new one cannot be written", async () => {
+        const upsert = jest.fn().mockRejectedValue(new Error("redis is down"))
+        const { previous, next, previousQueue } = createBothProcessors(upsert)
+
+        const [previousStart, nextStart] = await Promise.allSettled([
+          previous.onApplicationBootstrap(),
+          next.onApplicationBootstrap(),
+        ])
+
+        expect(previousStart.status).toBe("fulfilled")
+        expect(nextStart.status).toBe("rejected")
+        expect(previousQueue.removeJobScheduler).not.toHaveBeenCalled()
+      })
+
+      it.each([0, 1, 2, 3, 4, 5, 6, 7, 8, 9])(
+        "removes the previous scheduler once when the new one is written %i microtasks into start-up",
+        async (microtasks) => {
+          const upsert = jest.fn(async () => {
+            for (let elapsed = 0; elapsed < microtasks; elapsed++) {
+              await Promise.resolve()
+            }
+          }) as unknown as Queue["upsertJobScheduler"]
+          const { previous, next, previousQueue } = createBothProcessors(upsert)
+
+          await Promise.all([
+            previous.onApplicationBootstrap(),
+            next.onApplicationBootstrap(),
+          ])
+
+          expect(previousQueue.removeJobScheduler).toHaveBeenCalledTimes(1)
+          expect(previousQueue.removeJobScheduler).toHaveBeenCalledWith(
+            JOB_NAME,
+          )
+        },
+      )
     })
 
     it("leaves schedulers unknown to the module untouched", async () => {
@@ -768,6 +1034,13 @@ describe("createQueueProcessor", () => {
       it("loses the scheduler it left on another queue when registered after startup", async () => {
         const { processor, queue, registry } = createProcessor({
           queueOverrides: {
+            getJobSchedulers: jest
+              .fn()
+              .mockResolvedValue([
+                { key: "late-job", name: "late-job", pattern: "0 3 * * *" },
+              ]),
+          },
+          otherQueueOverrides: {
             getJobSchedulers: jest
               .fn()
               .mockResolvedValue([

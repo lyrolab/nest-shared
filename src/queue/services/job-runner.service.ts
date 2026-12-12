@@ -40,7 +40,11 @@ export class JobRunnerService {
     // A job enqueued before its processor moved to another queue still arrives
     // here: it runs where it arrives, so a queue change loses no job.
     if (registration.queue !== queueName && job.repeatJobKey) {
-      await this.removeLeftoverScheduler(queueName, job.repeatJobKey)
+      await this.removeLeftoverScheduler(
+        queueName,
+        job.repeatJobKey,
+        registration,
+      )
     }
 
     const mayStart = await this.mayStart(queueName, job, registration)
@@ -70,13 +74,17 @@ export class JobRunnerService {
    * A cron run that arrives on a queue its job no longer belongs to proves a
    * scheduler is still producing runs here: a process running the previous
    * release wrote it back, or a BullMQ release older than the installed one
-   * re-added it when it picked up a waiting run.
+   * re-added it when it picked up a waiting run. It is removed once the job's
+   * own queue has a scheduler: until then it is the job's only schedule.
    */
   private async removeLeftoverScheduler(
     queueName: string,
     schedulerKey: string,
+    registration: JobRegistration,
   ) {
     try {
+      if (!(await this.registry.isScheduledOnItsQueue(registration))) return
+
       await this.registry
         .getQueues()
         .get(queueName)
@@ -102,10 +110,11 @@ export class JobRunnerService {
 
     const activeRunsPerQueue = await Promise.all(
       [...this.registry.getQueues()].map(async ([name, queue]) => {
-        const activeJobs = (await queue.getActive()) as Job[]
+        // BullMQ lists a job that finished while it was being read as undefined.
+        const activeJobs = (await queue.getActive()) as (Job | undefined)[]
         return activeJobs.filter(
           (activeJob) =>
-            activeJob.name === job.name &&
+            activeJob?.name === job.name &&
             // Scheduler job ids repeat across queues, so only the run on this
             // queue with this id is the job itself.
             !(name === queueName && activeJob.id === job.id),

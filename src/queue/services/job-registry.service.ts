@@ -25,11 +25,15 @@ export type JobRegistration = {
 
 export type JobRegistrationListener = (job: JobRegistration) => Promise<void>
 
+export type JobScheduledListener = (name: string) => Promise<void>
+
 @Injectable()
 export class JobRegistryService {
   private readonly logger = new Logger(JobRegistryService.name)
   private readonly registrations = new Map<string, JobRegistration>()
   private readonly listeners: JobRegistrationListener[] = []
+  private readonly scheduled = new Set<string>()
+  private readonly scheduledListeners: JobScheduledListener[] = []
   private discovered = false
 
   constructor(
@@ -76,6 +80,57 @@ export class JobRegistryService {
    */
   onRegister(listener: JobRegistrationListener) {
     this.listeners.push(listener)
+  }
+
+  /**
+   * Records that this process wrote the job's scheduler on the job's own
+   * queue, then waits for the listeners.
+   */
+  async markScheduled(name: string) {
+    this.scheduled.add(name)
+    await Promise.all(this.scheduledListeners.map((listener) => listener(name)))
+  }
+
+  /**
+   * Calls the listener for every job scheduled on its own queue from now on.
+   */
+  onScheduled(listener: JobScheduledListener) {
+    this.scheduledListeners.push(listener)
+  }
+
+  /**
+   * Whether a scheduler the job left on another queue can go: the job's own
+   * queue has one, or the job is no longer a cron job. Removing it any sooner
+   * would leave the job without a schedule if this process stopped before it
+   * wrote the new one.
+   *
+   * @param keysOf lists the scheduler keys of a queue; pass a cached lookup to
+   * check many jobs
+   */
+  async isScheduledOnItsQueue(
+    { name, cron, queue }: JobRegistration,
+    keysOf = (queueName: string) => this.schedulerKeys(queueName),
+  ): Promise<boolean> {
+    if (!cron || this.scheduled.has(name)) return true
+
+    const keys = await keysOf(queue)
+    // The job may have been scheduled while Redis was being read.
+    return keys.has(name) || this.scheduled.has(name)
+  }
+
+  /**
+   * The keys of the schedulers a queue holds in Redis. A job's scheduler has
+   * the job's name as its key.
+   */
+  async schedulerKeys(queueName: string): Promise<Set<string>> {
+    const schedulers =
+      (await this.queues.get(queueName)?.getJobSchedulers()) ?? []
+
+    return new Set(
+      schedulers.flatMap((scheduler) =>
+        scheduler?.key ? [scheduler.key] : [],
+      ),
+    )
   }
 
   private load(): Map<string, JobRegistration> {
