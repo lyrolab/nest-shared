@@ -19,6 +19,7 @@ describe("QueueService", () => {
       resolveQueueName: jest.fn(
         (name: string) => queueByJobName[name] ?? DEFAULT_QUEUE,
       ),
+      register: jest.fn().mockResolvedValue(undefined),
     } as unknown as JobRegistryService
 
     const defaultQueue = createQueue()
@@ -30,6 +31,7 @@ describe("QueueService", () => {
 
     return {
       service: new QueueService(registry, queues),
+      registry,
       defaultQueue,
       notificationsQueue,
     }
@@ -79,5 +81,26 @@ describe("QueueService", () => {
       { name: "sync-job", data: { id: 2 } },
     ])
     expect(jobs).toHaveLength(3)
+  })
+
+  it("gives access to a declared queue", () => {
+    const { service, notificationsQueue } = createService({})
+
+    expect(service.getQueue("notifications")).toBe(notificationsQueue)
+  })
+
+  it("rejects an undeclared queue", () => {
+    const { service } = createService({})
+
+    expect(() => service.getQueue("typo")).toThrow(/Unknown queue "typo"/)
+  })
+
+  it("registers a runtime job in the registry", async () => {
+    const { service, registry } = createService({})
+    const job = { name: "refresh", cron: "0 * * * *", process: jest.fn() }
+
+    await service.register(job)
+
+    expect(registry.register).toHaveBeenCalledWith(job)
   })
 })

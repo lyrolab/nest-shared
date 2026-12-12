@@ -1,3 +1,4 @@
+import { Logger } from "@nestjs/common"
 import { DiscoveryService } from "@nestjs/core"
 import { DelayedError, Job, Queue, Telemetry } from "bullmq"
 import { JobProcessorMetadata } from "../decorators/queue.decorator"
@@ -9,6 +10,7 @@ import {
   WORKER_METADATA_KEY,
 } from "../queue.constants"
 import { JobRegistryService } from "../services/job-registry.service"
+import { JobRunnerService } from "../services/job-runner.service"
 import { createQueueProcessor } from "./queue-processor.factory"
 
 describe("createQueueProcessor", () => {
@@ -71,15 +73,24 @@ describe("createQueueProcessor", () => {
         [otherQueueName, otherQueue],
       ]),
     )
-    const processor = new processorClass(registry, queue, options)
-    return { processor, processorClass, queue, otherQueue }
+    const runner = new JobRunnerService(registry, options)
+    const processor = new processorClass(registry, queue, runner, options)
+    return { processor, processorClass, queue, otherQueue, registry }
   }
 
   const makeJob = (overrides: Partial<Job> = {}): Job =>
     ({ name: JOB_NAME, repeatJobKey: undefined, ...overrides }) as Job
 
+  let errorSpy: jest.SpyInstance
+  let warnSpy: jest.SpyInstance
+
   beforeEach(() => {
-    jest.spyOn(console, "error").mockImplementation(() => undefined)
+    errorSpy = jest
+      .spyOn(Logger.prototype, "error")
+      .mockImplementation(() => undefined)
+    warnSpy = jest
+      .spyOn(Logger.prototype, "warn")
+      .mockImplementation(() => undefined)
   })
 
   afterEach(() => {
@@ -163,7 +174,25 @@ describe("createQueueProcessor", () => {
       })
 
       await expect(processor.process(makeJob())).rejects.toBe(error)
-      expect(console.error).toHaveBeenCalledWith(error)
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.stringContaining('"my-job" failed'),
+        expect.stringContaining(error.stack as string),
+      )
+    })
+
+    it("logs the cause of a handler error", async () => {
+      const error = new Error("handler blew up", {
+        cause: new Error("connection reset"),
+      })
+      const { processor } = createProcessor({
+        jobProcessor: { process: jest.fn().mockRejectedValue(error) },
+      })
+
+      await expect(processor.process(makeJob())).rejects.toBe(error)
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.stringContaining("connection reset"),
+      )
     })
 
     it("rethrows a DelayedError without logging it", async () => {
@@ -173,7 +202,18 @@ describe("createQueueProcessor", () => {
       })
 
       await expect(processor.process(makeJob())).rejects.toBe(error)
-      expect(console.error).not.toHaveBeenCalled()
+      expect(errorSpy).not.toHaveBeenCalled()
+    })
+
+    it("rethrows without logging when the module leaves failures to the processors", async () => {
+      const error = new Error("handler blew up")
+      const { processor } = createProcessor({
+        jobProcessor: { process: jest.fn().mockRejectedValue(error) },
+        options: { logJobFailures: false },
+      })
+
+      await expect(processor.process(makeJob())).rejects.toBe(error)
+      expect(errorSpy).not.toHaveBeenCalled()
     })
 
     it("forwards the job lock token to the handler", async () => {
@@ -218,6 +258,46 @@ describe("createQueueProcessor", () => {
 
       expect(jobProcessor.process).toHaveBeenCalledWith(job, "lock-token")
       expect(queue.removeJobScheduler).not.toHaveBeenCalled()
+    })
+
+    it("drops the value the processor resolves, which BullMQ might not be able to store", async () => {
+      const circular: Record<string, unknown> = {}
+      circular.self = circular
+      const { processor } = createProcessor({
+        jobProcessor: { process: jest.fn().mockResolvedValue(circular) },
+      })
+
+      await expect(processor.process(makeJob())).resolves.toBeUndefined()
+    })
+
+    it("returns the value the processor resolves when the module is told to", async () => {
+      const { processor } = createProcessor({
+        jobProcessor: { process: jest.fn().mockResolvedValue({ sent: 3 }) },
+        options: { returnValues: true },
+      })
+
+      await expect(processor.process(makeJob())).resolves.toEqual({ sent: 3 })
+    })
+
+    it("fails a job with an unknown name when the module is told to", async () => {
+      const { processor } = createProcessor({
+        options: { failUnknownJobs: true },
+      })
+
+      await expect(processor.process(makeJob())).rejects.toThrow(
+        /No processor is registered for job "my-job" \(received on queue "default"\)/,
+      )
+    })
+
+    it("runs a job registered at runtime", async () => {
+      const process = jest.fn().mockResolvedValue(undefined)
+      const { processor, registry } = createProcessor()
+      await registry.register({ name: "runtime-job", process })
+      const job = makeJob({ name: "runtime-job" })
+
+      await processor.process(job, "lock-token")
+
+      expect(process).toHaveBeenCalledWith(job, "lock-token")
     })
 
     it("processes jobs registered on its own named queue", async () => {
@@ -308,6 +388,63 @@ describe("createQueueProcessor", () => {
       expect(jobProcessor.process).not.toHaveBeenCalled()
     })
 
+    it("runs despite an active run when the job allows overlap", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON, overlap: "allow" },
+        queueOverrides: {
+          getActive: jest
+            .fn()
+            .mockResolvedValue([
+              activeRun(),
+              activeRun({ id: "repeat:my-job:700" }),
+            ]),
+        },
+      })
+
+      await processor.process(cronJob())
+
+      expect(jobProcessor.process).toHaveBeenCalledTimes(1)
+      expect(queue.getActive).not.toHaveBeenCalled()
+    })
+
+    it("lets a run enqueued by hand overlap a cron run by default", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON },
+        queueOverrides: {
+          getActive: jest.fn().mockResolvedValue([activeRun()]),
+        },
+      })
+
+      await processor.process(makeJob({ id: "42" }))
+
+      expect(jobProcessor.process).toHaveBeenCalledTimes(1)
+    })
+
+    it("skips a run enqueued by hand when the job skips all overlapping runs", async () => {
+      const jobProcessor: JobProcessorInterface = {
+        process: jest.fn().mockResolvedValue(undefined),
+      }
+      const { processor } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: CRON, overlap: "skip-all-runs" },
+        otherQueueOverrides: {
+          getActive: jest.fn().mockResolvedValue([activeRun()]),
+        },
+      })
+
+      await processor.process(makeJob({ id: "42" }))
+
+      expect(jobProcessor.process).not.toHaveBeenCalled()
+    })
+
     it("runs on the queue it arrives on and removes the scheduler left there", async () => {
       const jobProcessor: JobProcessorInterface = {
         process: jest.fn().mockResolvedValue(undefined),
@@ -328,7 +465,6 @@ describe("createQueueProcessor", () => {
     })
 
     it("still runs when the leftover scheduler cannot be removed", async () => {
-      const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {})
       const jobProcessor: JobProcessorInterface = {
         process: jest.fn().mockResolvedValue(undefined),
       }
@@ -347,7 +483,6 @@ describe("createQueueProcessor", () => {
       expect(jobProcessor.process).toHaveBeenCalledTimes(1)
       expect(warnSpy).toHaveBeenCalledWith(
         expect.stringContaining('leftover scheduler "my-job"'),
-        expect.any(Error),
       )
     })
 
@@ -376,7 +511,7 @@ describe("createQueueProcessor", () => {
         metadata: { name: JOB_NAME, cron: "*/5 * * * *" },
       })
 
-      await processor.onModuleInit()
+      await processor.onApplicationBootstrap()
 
       expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
         JOB_NAME,
@@ -401,7 +536,7 @@ describe("createQueueProcessor", () => {
         },
       })
 
-      await processor.onModuleInit()
+      await processor.onApplicationBootstrap()
 
       expect(queue.upsertJobScheduler).not.toHaveBeenCalled()
     })
@@ -419,7 +554,7 @@ describe("createQueueProcessor", () => {
         },
       })
 
-      await processor.onModuleInit()
+      await processor.onApplicationBootstrap()
 
       expect(queue.removeJobScheduler).toHaveBeenCalledWith("stale-key")
       expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
@@ -452,7 +587,7 @@ describe("createQueueProcessor", () => {
         },
       })
 
-      await processor.onModuleInit()
+      await processor.onApplicationBootstrap()
 
       expect(queue.removeJobScheduler).toHaveBeenCalledWith("moved-key")
       expect(queue.upsertJobScheduler).not.toHaveBeenCalled()
@@ -469,49 +604,184 @@ describe("createQueueProcessor", () => {
         },
       })
 
-      await processor.onModuleInit()
+      await processor.onApplicationBootstrap()
 
       expect(queue.removeJobScheduler).not.toHaveBeenCalled()
     })
 
     it("ignores undefined scheduler entries left behind by evicted Redis hashes", async () => {
-      const warnSpy = jest.spyOn(console, "warn").mockImplementation(() => {})
-      try {
-        const { processor, queue } = createProcessor({
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: "*/5 * * * *" },
+        queueOverrides: {
+          getJobSchedulers: jest
+            .fn()
+            .mockResolvedValue([
+              undefined,
+              { key: "stale-key", name: JOB_NAME, pattern: "0 0 * * *" },
+            ]),
+        },
+      })
+
+      await processor.onApplicationBootstrap()
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("1 BullMQ scheduler(s) with missing metadata"),
+      )
+      expect(queue.removeJobScheduler).toHaveBeenCalledWith("stale-key")
+      expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+        JOB_NAME,
+        { pattern: "*/5 * * * *" },
+        {
+          name: JOB_NAME,
+          opts: {
+            removeOnComplete: { count: 100 },
+            removeOnFail: { age: 7 * 24 * 3600, count: 1000 },
+          },
+        },
+      )
+    })
+
+    it("warns about a stale scheduler it could not remove, and still schedules", async () => {
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: "*/5 * * * *" },
+        queueOverrides: {
+          getJobSchedulers: jest
+            .fn()
+            .mockResolvedValue([
+              { key: "stale-key", name: JOB_NAME, pattern: "0 0 * * *" },
+            ]),
+          removeJobScheduler: jest
+            .fn()
+            .mockRejectedValue(new Error("redis is down")),
+        },
+      })
+
+      await processor.onApplicationBootstrap()
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining('stale scheduler "stale-key"'),
+      )
+      expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1)
+    })
+
+    it("gives scheduled runs the payload the job declares", async () => {
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: {
+          name: JOB_NAME,
+          cron: "*/5 * * * *",
+          data: { source: "schedule" },
+        },
+      })
+
+      await processor.onApplicationBootstrap()
+
+      expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+        JOB_NAME,
+        { pattern: "*/5 * * * *" },
+        expect.objectContaining({ data: { source: "schedule" } }),
+      )
+    })
+
+    it("keeps the retention the queue declares for its jobs", async () => {
+      const { processor, queue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: "*/5 * * * *" },
+        queueOverrides: {
+          defaultJobOptions: { removeOnComplete: { age: 3600 }, attempts: 3 },
+        } as Partial<Queue>,
+      })
+
+      await processor.onApplicationBootstrap()
+
+      expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+        JOB_NAME,
+        { pattern: "*/5 * * * *" },
+        {
+          name: JOB_NAME,
+          opts: {
+            removeOnComplete: { age: 3600 },
+            removeOnFail: { age: 7 * 24 * 3600, count: 1000 },
+          },
+        },
+      )
+    })
+
+    it("does not touch schedulers before the application has started", () => {
+      const { queue } = createProcessor({
+        jobProcessor,
+        metadata: { name: JOB_NAME, cron: "*/5 * * * *" },
+      })
+
+      expect(queue.getJobSchedulers).not.toHaveBeenCalled()
+      expect(queue.upsertJobScheduler).not.toHaveBeenCalled()
+    })
+
+    describe("a job registered at runtime", () => {
+      const lateJob = {
+        name: "late-job",
+        cron: "0 3 * * *",
+        process: jest.fn(),
+      }
+
+      it("is scheduled at startup when registered before it", async () => {
+        const { processor, queue, registry } = createProcessor()
+        await registry.register(lateJob)
+
+        await processor.onApplicationBootstrap()
+
+        expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+          "late-job",
+          { pattern: "0 3 * * *" },
+          expect.objectContaining({ name: "late-job" }),
+        )
+      })
+
+      it("is scheduled on its own when registered after startup", async () => {
+        const { processor, queue, registry } = createProcessor({
           jobProcessor,
           metadata: { name: JOB_NAME, cron: "*/5 * * * *" },
+          queueOverrides: {
+            getJobSchedulers: jest.fn().mockResolvedValue([
+              { key: JOB_NAME, name: JOB_NAME, pattern: "*/5 * * * *" },
+              { key: "late-job", name: "late-job", pattern: "0 0 * * *" },
+            ]),
+          },
+        })
+        await processor.onApplicationBootstrap()
+        jest.mocked(queue.upsertJobScheduler).mockClear()
+
+        await registry.register(lateJob)
+
+        expect(queue.removeJobScheduler).toHaveBeenCalledTimes(1)
+        expect(queue.removeJobScheduler).toHaveBeenCalledWith("late-job")
+        expect(queue.upsertJobScheduler).toHaveBeenCalledTimes(1)
+        expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
+          "late-job",
+          { pattern: "0 3 * * *" },
+          expect.objectContaining({ name: "late-job" }),
+        )
+      })
+
+      it("loses the scheduler it left on another queue when registered after startup", async () => {
+        const { processor, queue, registry } = createProcessor({
           queueOverrides: {
             getJobSchedulers: jest
               .fn()
               .mockResolvedValue([
-                undefined,
-                { key: "stale-key", name: JOB_NAME, pattern: "0 0 * * *" },
+                { key: "late-job", name: "late-job", pattern: "0 3 * * *" },
               ]),
           },
         })
+        await processor.onApplicationBootstrap()
 
-        await processor.onModuleInit()
+        await registry.register({ ...lateJob, queue: "notifications" })
 
-        expect(warnSpy).toHaveBeenCalledWith(
-          expect.stringContaining(
-            "1 BullMQ scheduler(s) with missing metadata",
-          ),
-        )
-        expect(queue.removeJobScheduler).toHaveBeenCalledWith("stale-key")
-        expect(queue.upsertJobScheduler).toHaveBeenCalledWith(
-          JOB_NAME,
-          { pattern: "*/5 * * * *" },
-          {
-            name: JOB_NAME,
-            opts: {
-              removeOnComplete: { count: 100 },
-              removeOnFail: { age: 7 * 24 * 3600, count: 1000 },
-            },
-          },
-        )
-      } finally {
-        warnSpy.mockRestore()
-      }
+        expect(queue.removeJobScheduler).toHaveBeenCalledWith("late-job")
+        expect(queue.upsertJobScheduler).not.toHaveBeenCalled()
+      })
     })
   })
 })

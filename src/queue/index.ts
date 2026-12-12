@@ -1,5 +1,7 @@
 export * from "./shared-queue.module"
 export * from "./services/queue.service"
+export * from "./services/job-runner.service"
 export * from "./models/job-processor-interface"
+export * from "./models/job-definition"
 export * from "./decorators/queue.decorator"
 export * from "./interfaces/queue-options.interface"
