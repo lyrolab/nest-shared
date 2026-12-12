@@ -160,7 +160,7 @@ constructor(queueService: QueueService) {
 @JobProcessor({ name: "nightly-cleanup", cron: "0 0 * * *", queue: "sync" })
 ```
 
-Schedulers are upserted on the job's queue by the process that runs its worker, once the application has started: every job is registered by then, and a release that fails to start leaves the schedulers as they were. Stale schedulers are cleaned up when a job's cron pattern changes or when the job moves to another queue; schedulers with names the module does not know are left untouched.
+Schedulers are upserted on the job's queue by the process that runs its worker, once the application has started: every job is registered by then, and a release that fails to start leaves the schedulers as they were. A scheduler is replaced when its job's cron pattern changes, and a scheduler a job left on a previous queue is removed once the job has one on its new queue; schedulers with names the module does not know are left untouched.
 
 `data` is the payload of the runs the schedule creates:
 
@@ -184,7 +184,8 @@ Change the `queue` field of the decorator and deploy; nothing else is needed, an
 
 - New jobs are enqueued on the new queue.
 - Jobs already waiting, delayed or retrying on the previous queue run there: a worker runs every job whose name the module knows, on whatever queue the job arrives.
-- A cron job's scheduler is created on the new queue at startup and removed from the previous one. If a run still arrives on the previous queue (a process on the previous release wrote the scheduler back), that run is processed and the scheduler is removed again.
+- A cron job's scheduler is created on the new queue at startup, then removed from the previous one. The previous scheduler is removed only once the new one exists: a process that stops before it wrote the new scheduler, or that runs no worker for the new queue, leaves the previous one in place, so the job always has a schedule.
+- If a run still arrives on the previous queue (a process on the previous release wrote the scheduler back), that run is processed, and the scheduler is removed again as soon as the new queue has one.
 
 Keep the previous queue declared in `queues` until it is empty: a queue without a worker keeps its jobs but never runs them.
 

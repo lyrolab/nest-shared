@@ -41,9 +41,11 @@ export function createQueueProcessor(
         (isDefaultQueue ? options?.concurrency : undefined)
       const telemetry = options?.telemetry
 
-      if (concurrency || telemetry) {
+      // A concurrency BullMQ rejects, such as 0, is passed on so that the
+      // worker refuses to start instead of running with BullMQ's default.
+      if (concurrency !== undefined || telemetry) {
         SetMetadata(WORKER_METADATA_KEY, {
-          ...(concurrency && { concurrency }),
+          ...(concurrency !== undefined && { concurrency }),
           ...(telemetry && { telemetry }),
         })(NamedQueueProcessor)
       }
