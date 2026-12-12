@@ -104,6 +104,64 @@
       "require": "./dist/storage/index.js"
     }
   },
+  "typesVersions": {
+    "*": {
+      "ai": [
+        "dist/ai/index.d.ts"
+      ],
+      "bootstrap": [
+        "dist/bootstrap/index.d.ts"
+      ],
+      "bull": [
+        "dist/bull/index.d.ts"
+      ],
+      "cache": [
+        "dist/cache/index.d.ts"
+      ],
+      "config": [
+        "dist/config/index.d.ts"
+      ],
+      "database": [
+        "dist/database/index.d.ts"
+      ],
+      "queue": [
+        "dist/queue/index.d.ts"
+      ],
+      "redis": [
+        "dist/redis/index.d.ts"
+      ],
+      "health": [
+        "dist/health/index.d.ts"
+      ],
+      "auth": [
+        "dist/auth/index.d.ts"
+      ],
+      "keycloak-admin": [
+        "dist/keycloak-admin/index.d.ts"
+      ],
+      "eslint": [
+        "dist/eslint/index.d.ts"
+      ],
+      "oxlint": [
+        "dist/oxlint/index.d.ts"
+      ],
+      "oxfmt": [
+        "dist/oxfmt/index.d.ts"
+      ],
+      "casl": [
+        "dist/casl/index.d.ts"
+      ],
+      "observability": [
+        "dist/observability/index.d.ts"
+      ],
+      "rate-limit": [
+        "dist/rate-limit/index.d.ts"
+      ],
+      "storage": [
+        "dist/storage/index.d.ts"
+      ]
+    }
+  },
   "scripts": {
     "prebuild": "rimraf dist",
     "build": "tsc -p tsconfig.build.json",
