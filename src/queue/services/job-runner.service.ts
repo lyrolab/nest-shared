@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger, Optional } from "@nestjs/common"
 import { DelayedError, Job } from "bullmq"
+import { inspect } from "node:util"
 import { QueueModuleOptions } from "../interfaces/queue-options.interface"
 import { QUEUE_MODULE_OPTIONS } from "../queue.constants"
 import { JobRegistration, JobRegistryService } from "./job-registry.service"
@@ -18,7 +19,7 @@ export class JobRunnerService {
     @Inject(QUEUE_MODULE_OPTIONS)
     private readonly options?: Pick<
       QueueModuleOptions,
-      "failUnknownJobs" | "logJobFailures"
+      "failUnknownJobs" | "logJobFailures" | "returnValues"
     >,
   ) {}
 
@@ -46,13 +47,18 @@ export class JobRunnerService {
     if (!mayStart) return
 
     try {
-      return await registration.instance.process(job, token)
+      const result = await registration.instance.process(job, token)
+      // BullMQ serialises what a worker returns: a value it cannot serialise
+      // would fail a job whose processor succeeded, so the value is passed on
+      // only when the module asks for it.
+      return this.options?.returnValues ? result : undefined
     } catch (error) {
       const logged = this.options?.logJobFailures ?? true
       if (logged && !(error instanceof DelayedError)) {
+        // inspect() renders the cause chain, which error.stack leaves out.
         this.logger.error(
           `Job "${job.name}" failed on queue "${queueName}"`,
-          error instanceof Error ? error.stack : String(error),
+          inspect(error),
         )
       }
       // Rethrow so BullMQ marks the job failed and honors attempts/backoff.

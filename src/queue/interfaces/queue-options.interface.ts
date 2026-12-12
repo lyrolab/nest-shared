@@ -71,6 +71,14 @@ export interface QueueModuleOptions extends QueueModuleStaticOptions {
   failUnknownJobs?: boolean
 
   /**
+   * Whether the value a processor resolves is passed to BullMQ, which stores
+   * it as the job's return value. BullMQ serialises it as JSON, and a value it
+   * cannot serialise (a circular object, a BigInt) fails the job after the
+   * processor ran. Defaults to false: a job completes with no return value.
+   */
+  returnValues?: boolean
+
+  /**
    * Whether the module logs the error of a failed job. Set it to false when
    * the processors already report their own failures. Defaults to true.
    */

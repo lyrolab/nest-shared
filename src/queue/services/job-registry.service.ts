@@ -1,4 +1,4 @@
-import { Inject, Injectable, Optional } from "@nestjs/common"
+import { Inject, Injectable, Logger, Optional } from "@nestjs/common"
 import { DiscoveryService } from "@nestjs/core"
 import { Queue } from "bullmq"
 import {
@@ -27,6 +27,7 @@ export type JobRegistrationListener = (job: JobRegistration) => Promise<void>
 
 @Injectable()
 export class JobRegistryService {
+  private readonly logger = new Logger(JobRegistryService.name)
   private readonly registrations = new Map<string, JobRegistration>()
   private readonly listeners: JobRegistrationListener[] = []
   private discovered = false
@@ -89,12 +90,17 @@ export class JobRegistryService {
       )
       if (!metadata) continue
 
-      this.add(
-        this.toRegistration(
-          typeof metadata === "string" ? { name: metadata } : metadata,
-          (provider.instance as JobProcessorInterface) ?? null,
-        ),
+      const registration = this.toRegistration(
+        typeof metadata === "string" ? { name: metadata } : metadata,
+        (provider.instance as JobProcessorInterface) ?? null,
       )
+      const added = this.add(registration)
+      const kept = this.registrations.get(registration.name)
+      if (!added && kept?.instance !== registration.instance) {
+        this.logger.warn(
+          `Job "${registration.name}" has more than one processor on queue "${registration.queue}": the first one registered runs, the others are ignored`,
+        )
+      }
     }
 
     this.discovered = true

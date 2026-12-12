@@ -1,3 +1,4 @@
+import { Logger } from "@nestjs/common"
 import { DiscoveryService } from "@nestjs/core"
 import { Queue } from "bullmq"
 import { JobProcessorMetadata } from "../decorators/queue.decorator"
@@ -78,9 +79,15 @@ describe("JobRegistryService", () => {
   })
 
   it("keeps first-wins behavior for same-queue duplicates", () => {
+    const warn = jest
+      .spyOn(Logger.prototype, "warn")
+      .mockImplementation(() => undefined)
     const registry = createRegistry(["my-job", "my-job"])
 
     expect(registry.getJobs()).toHaveLength(1)
+    // The same provider discovered twice is not a second processor.
+    expect(warn).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 
   it("throws when a job references an unregistered queue", () => {
@@ -141,6 +148,22 @@ describe("JobRegistryService", () => {
       await registry.register({ name: "refresh", process: second })
 
       expect(registry.getJob("refresh")?.instance?.process).toBe(process)
+    })
+
+    it("keeps a job registered at runtime over a decorated processor of the same name, and says so", async () => {
+      const warn = jest
+        .spyOn(Logger.prototype, "warn")
+        .mockImplementation(() => undefined)
+      const registry = createRegistry(["refresh"])
+      const runtime = jest.fn()
+
+      await registry.register({ name: "refresh", process: runtime })
+
+      expect(registry.getJob("refresh")?.instance?.process).toBe(runtime)
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining('"refresh" has more than one processor'),
+      )
+      warn.mockRestore()
     })
 
     it("throws when the name is already registered on another queue", async () => {

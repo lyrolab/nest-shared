@@ -331,6 +331,7 @@ describe("SharedQueueModule", () => {
       const dynamicModule = SharedQueueModule.forRoot({
         workers: false,
         controller: false,
+        returnValues: true,
       })
       const testingModule = await compileModule(dynamicModule, [DEFAULT_QUEUE])
       const process = jest.fn().mockResolvedValue("done")

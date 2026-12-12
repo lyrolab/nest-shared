@@ -50,7 +50,7 @@ async process(job: Job, token?: string) {
 
 A thrown `DelayedError` is rethrown to BullMQ without being logged as a failure.
 
-The value `process` returns is stored by BullMQ as the job's return value.
+The value `process` resolves is dropped by default. With `returnValues: true`, it is passed to BullMQ, which stores it as the job's return value. BullMQ serialises it as JSON: a value it cannot serialise (a circular object, a `BigInt`) fails the job after the processor ran, so turn the option on only when every processor returns plain data or nothing.
 
 3. Enqueue jobs — no queue argument, routing is resolved from the processor's registration:
 
@@ -147,12 +147,12 @@ constructor(queueService: QueueService) {
 }
 ```
 
-`register` takes the same fields as the decorator. It throws when the queue is not declared or when the name is already registered on another queue; registering a name twice on the same queue keeps the first processor. Register before the application has started. A cron job registered later is scheduled at once, and the returned promise resolves when its scheduler is in sync.
+`register` takes the same fields as the decorator. It throws when the queue is not declared or when the name is already registered on another queue; a name has one processor, the first one registered, so a job registered here before the application starts runs instead of a decorated processor of the same name on the same queue (the module logs a warning). Register before the application has started. A cron job registered later is scheduled at once, and the returned promise resolves when its scheduler is in sync.
 
 ## Unknown jobs and failures
 
 - A job with a name the module does not know is completed without running. Set `failUnknownJobs: true` to fail it instead, which keeps it visible and retryable.
-- A failed job is logged through the Nest `Logger` and rethrown, so BullMQ honors attempts and backoff. Set `logJobFailures: false` when the processors already report their own failures.
+- A failed job is logged through the Nest `Logger` (error, stack and cause) and rethrown, so BullMQ honors attempts and backoff. The logs follow the application's logger: an application that turns the Nest logger off does not see them. Set `logJobFailures: false` when the processors already report their own failures.
 
 ## Cron jobs
 

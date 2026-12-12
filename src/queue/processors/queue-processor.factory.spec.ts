@@ -176,7 +176,22 @@ describe("createQueueProcessor", () => {
       await expect(processor.process(makeJob())).rejects.toBe(error)
       expect(errorSpy).toHaveBeenCalledWith(
         expect.stringContaining('"my-job" failed'),
-        error.stack,
+        expect.stringContaining(error.stack as string),
+      )
+    })
+
+    it("logs the cause of a handler error", async () => {
+      const error = new Error("handler blew up", {
+        cause: new Error("connection reset"),
+      })
+      const { processor } = createProcessor({
+        jobProcessor: { process: jest.fn().mockRejectedValue(error) },
+      })
+
+      await expect(processor.process(makeJob())).rejects.toBe(error)
+      expect(errorSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.stringContaining("connection reset"),
       )
     })
 
@@ -245,9 +260,20 @@ describe("createQueueProcessor", () => {
       expect(queue.removeJobScheduler).not.toHaveBeenCalled()
     })
 
-    it("returns the value the processor resolves", async () => {
+    it("drops the value the processor resolves, which BullMQ might not be able to store", async () => {
+      const circular: Record<string, unknown> = {}
+      circular.self = circular
+      const { processor } = createProcessor({
+        jobProcessor: { process: jest.fn().mockResolvedValue(circular) },
+      })
+
+      await expect(processor.process(makeJob())).resolves.toBeUndefined()
+    })
+
+    it("returns the value the processor resolves when the module is told to", async () => {
       const { processor } = createProcessor({
         jobProcessor: { process: jest.fn().mockResolvedValue({ sent: 3 }) },
+        options: { returnValues: true },
       })
 
       await expect(processor.process(makeJob())).resolves.toEqual({ sent: 3 })
