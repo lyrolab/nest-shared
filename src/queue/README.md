@@ -1,6 +1,6 @@
 # Job Processing Module
 
-Background job processing on BullMQ: decorator-registered job processors, named queues with isolated workers, cron scheduling, and optional OpenTelemetry-compatible telemetry.
+Background job processing on BullMQ: job processors registered by decorator or at runtime, named queues with isolated workers, processes that only enqueue, cron scheduling, and optional OpenTelemetry-compatible telemetry.
 
 ## Dependencies
 
@@ -50,6 +50,8 @@ async process(job: Job, token?: string) {
 
 A thrown `DelayedError` is rethrown to BullMQ without being logged as a failure.
 
+The value `process` returns is stored by BullMQ as the job's return value.
+
 3. Enqueue jobs — no queue argument, routing is resolved from the processor's registration:
 
 ```typescript
@@ -85,9 +87,10 @@ Rules:
 - Omitting `queue` registers the job on the default queue; omitting the `queues` option entirely gives a single default queue.
 - Job names are globally unique: the same job name on two different queues fails at startup.
 - Referencing a queue name not declared in `queues` fails at startup.
-- The name `default` is reserved for the default queue; configure its worker with the module-level `concurrency` option.
+- The default queue is named `default` unless `defaultQueueName` says otherwise. Its name is reserved: configure its worker with the module-level `concurrency` option.
+- `queueService.getQueue(name)` returns the BullMQ queue for what the service does not cover (counts, lookups by job id, removals).
 
-With `forRootAsync`, `queues` stays a static property (queue registration cannot wait for an async factory):
+With `forRootAsync`, `queues`, `defaultQueueName`, `workers`, `defaultJobOptions` and `controller` stay static properties (queue, worker and route registration cannot wait for an async factory):
 
 ```typescript
 SharedQueueModule.forRootAsync({
@@ -99,17 +102,81 @@ SharedQueueModule.forRootAsync({
 })
 ```
 
+## Default job options
+
+`defaultJobOptions` sets the options of every job added to a queue (retention, attempts, backoff). A queue's own value replaces the module-level one:
+
+```typescript
+SharedQueueModule.forRoot({
+  defaultJobOptions: { removeOnComplete: { age: 3600, count: 1000 } },
+  queues: [
+    {
+      name: "sync",
+      defaultJobOptions: { attempts: 5, removeOnComplete: true },
+    },
+  ],
+})
+```
+
+## Processes that only enqueue
+
+A process that enqueues jobs without running them (an API server next to a worker deployment) sets `workers: false`. It declares the same queues and registers the same jobs, so routing is identical, but it starts no worker and never touches the cron schedulers:
+
+```typescript
+SharedQueueModule.forRoot({
+  workers: process.env.RUN_WORKERS === "true",
+  queues: [
+    { name: "sync", concurrency: 50 },
+    // A queue's own `worker` flag takes precedence over `workers`.
+    { name: "notifications", worker: true },
+  ],
+})
+```
+
+## Registering jobs at runtime
+
+A job whose processor is not a decorated provider (a job built from configuration, a handler owned by another service) is registered through the service:
+
+```typescript
+constructor(queueService: QueueService) {
+  void queueService.register({
+    name: "send_push",
+    queue: "notifications",
+    process: (job) => this.sendPush(job.data),
+  })
+}
+```
+
+`register` takes the same fields as the decorator. It throws when the queue is not declared or when the name is already registered on another queue; registering a name twice on the same queue keeps the first processor. Register before the application has started. A cron job registered later is scheduled at once, and the returned promise resolves when its scheduler is in sync.
+
+## Unknown jobs and failures
+
+- A job with a name the module does not know is completed without running. Set `failUnknownJobs: true` to fail it instead, which keeps it visible and retryable.
+- A failed job is logged through the Nest `Logger` and rethrown, so BullMQ honors attempts and backoff. Set `logJobFailures: false` when the processors already report their own failures.
+
 ## Cron jobs
 
 ```typescript
 @JobProcessor({ name: "nightly-cleanup", cron: "0 0 * * *", queue: "sync" })
 ```
 
-Schedulers are upserted on the job's queue at startup. Stale schedulers are cleaned up when a job's cron pattern changes or when the job moves to another queue; schedulers with names the module does not know are left untouched.
+Schedulers are upserted on the job's queue by the process that runs its worker, once the application has started: every job is registered by then, and a release that fails to start leaves the schedulers as they were. Stale schedulers are cleaned up when a job's cron pattern changes or when the job moves to another queue; schedulers with names the module does not know are left untouched.
 
-A cron run is skipped while another run of the same job is active on any queue of the module.
+`data` is the payload of the runs the schedule creates:
 
-Cron runs are created with `removeOnComplete: { count: 100 }` and `removeOnFail: { age: 7 days, count: 1000 }`, so a frequent schedule does not grow Redis memory without bound. BullMQ applies these limits to the queue's whole completed and failed sets when a cron run finishes, so they also trim older non-cron jobs on the same queue.
+```typescript
+@JobProcessor({ name: "nightly-cleanup", cron: "0 0 * * *", data: { scope: "all" } })
+```
+
+`overlap` decides whether a run may start while another run of the same job is active on any queue of the module. A skipped run completes without calling the processor.
+
+| `overlap`                  | Runs created by the schedule | Runs enqueued through the service |
+| -------------------------- | ---------------------------- | --------------------------------- |
+| `skip-cron-runs` (default) | skipped                      | run                               |
+| `skip-all-runs`            | skipped                      | skipped                           |
+| `allow`                    | run                          | run                               |
+
+Cron runs take `removeOnComplete` and `removeOnFail` from the queue's `defaultJobOptions`. Without them they are created with `removeOnComplete: { count: 100 }` and `removeOnFail: { age: 7 days, count: 1000 }`, so a frequent schedule does not grow Redis memory without bound. BullMQ applies these limits to the queue's whole completed and failed sets when a cron run finishes, so they also trim older non-cron jobs on the same queue.
 
 ## Moving a job to another queue
 
@@ -120,6 +187,18 @@ Change the `queue` field of the decorator and deploy; nothing else is needed, an
 - A cron job's scheduler is created on the new queue at startup and removed from the previous one. If a run still arrives on the previous queue (a process on the previous release wrote the scheduler back), that run is processed and the scheduler is removed again.
 
 Keep the previous queue declared in `queues` until it is empty: a queue without a worker keeps its jobs but never runs them.
+
+## Running a job outside a worker
+
+`JobRunnerService.run(queueName, job, token?)` runs a job exactly as the module's workers do (routing, overlap, unknown jobs, failure logging). A process without workers can call it from its own BullMQ `Worker`, in a test for instance:
+
+```typescript
+const worker = new Worker(
+  "sync",
+  (job, token) => jobRunner.run("sync", job, token),
+  connection,
+)
+```
 
 ## Telemetry
 
@@ -137,4 +216,4 @@ Metrics (counters, histograms) are not emitted by this module — consumers deri
 
 ## HTTP surface
 
-`POST /queue/add` (`{ name, data? }`) enqueues a job through the same name-based routing.
+`POST /queue/add` (`{ name, data? }`) enqueues a job through the same name-based routing. The route carries no authentication of its own: protect it, or remove it with `controller: false`.

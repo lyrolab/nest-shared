@@ -8,33 +8,39 @@ import {
   QueueModuleAsyncOptions,
   QueueModuleFactoryOptions,
   QueueModuleOptions,
+  QueueModuleStaticOptions,
   QueueOptionsFactory,
 } from "./interfaces/queue-options.interface"
 import { createQueueProcessor } from "./processors/queue-processor.factory"
 import {
   DEFAULT_QUEUE,
+  QUEUE_DEFAULT_NAME,
   QUEUE_MAP,
   QUEUE_MODULE_OPTIONS,
 } from "./queue.constants"
 import { JobRegistryService } from "./services/job-registry.service"
+import { JobRunnerService } from "./services/job-runner.service"
 import { QueueService } from "./services/queue.service"
 
+type RegisteredQueue = Pick<QueueDefinition, "name" | "defaultJobOptions">
+
 type ModuleConfig = {
-  registerQueues: (queueNames: string[]) => DynamicModule
+  registerQueues: (queues: RegisteredQueue[]) => DynamicModule
   optionsProviders: Provider[]
   imports?: DynamicModule["imports"]
-  exports: DynamicModule["exports"]
+  exports: NonNullable<DynamicModule["exports"]>
 }
 
 @Module({})
 export class SharedQueueModule {
   static forRoot(options: QueueModuleOptions = {}): DynamicModule {
-    return this.buildModule(options.queues, {
-      registerQueues: (queueNames) =>
+    return this.buildModule(options, {
+      registerQueues: (queues) =>
         BullModule.registerQueue(
-          ...queueNames.map((name) => ({
+          ...queues.map(({ name, defaultJobOptions }) => ({
             name,
             telemetry: options.telemetry,
+            ...(defaultJobOptions && { defaultJobOptions }),
           })),
         ),
       optionsProviders: [{ provide: QUEUE_MODULE_OPTIONS, useValue: options }],
@@ -43,13 +49,14 @@ export class SharedQueueModule {
   }
 
   static forRootAsync(options: QueueModuleAsyncOptions): DynamicModule {
-    return this.buildModule(options.queues, {
-      registerQueues: (queueNames) =>
+    return this.buildModule(options, {
+      registerQueues: (queues) =>
         BullModule.registerQueueAsync(
-          ...queueNames.map((name) => ({
+          ...queues.map(({ name, defaultJobOptions }) => ({
             name,
             useFactory: (moduleOptions?: QueueModuleFactoryOptions) => ({
               telemetry: moduleOptions?.telemetry,
+              ...(defaultJobOptions && { defaultJobOptions }),
             }),
             inject: [QUEUE_MODULE_OPTIONS],
           })),
@@ -63,25 +70,35 @@ export class SharedQueueModule {
   }
 
   private static buildModule(
-    queues: QueueDefinition[] | undefined,
+    options: QueueModuleStaticOptions,
     config: ModuleConfig,
   ): DynamicModule {
-    const allDefinitions = [
-      { name: DEFAULT_QUEUE },
-      ...this.validateQueueDefinitions(queues),
+    const defaultQueueName = options.defaultQueueName ?? DEFAULT_QUEUE
+    const allDefinitions: QueueDefinition[] = [
+      { name: defaultQueueName },
+      ...this.validateQueueDefinitions(options.queues, defaultQueueName),
     ]
     const queueNames = allDefinitions.map((definition) => definition.name)
+    const workerDefinitions = allDefinitions.filter(
+      (definition) => definition.worker ?? options.workers ?? true,
+    )
 
     return {
       module: SharedQueueModule,
       global: true,
       imports: [
-        config.registerQueues(queueNames),
+        config.registerQueues(
+          allDefinitions.map(({ name, defaultJobOptions }) => ({
+            name,
+            defaultJobOptions: defaultJobOptions ?? options.defaultJobOptions,
+          })),
+        ),
         DiscoveryModule,
         ...(config.imports ?? []),
       ],
       providers: [
         ...config.optionsProviders,
+        { provide: QUEUE_DEFAULT_NAME, useValue: defaultQueueName },
         {
           provide: QUEUE_MAP,
           useFactory: (...queues: Queue[]) =>
@@ -89,22 +106,29 @@ export class SharedQueueModule {
           inject: queueNames.map((name) => getQueueToken(name)),
         },
         JobRegistryService,
+        JobRunnerService,
         QueueService,
-        ...allDefinitions.map((definition) => createQueueProcessor(definition)),
+        ...workerDefinitions.map((definition) =>
+          createQueueProcessor(
+            definition,
+            definition.name === defaultQueueName,
+          ),
+        ),
       ],
-      exports: config.exports,
-      controllers: [QueueController],
+      exports: [...config.exports, JobRunnerService],
+      controllers: options.controller === false ? [] : [QueueController],
     }
   }
 
   private static validateQueueDefinitions(
     queues: QueueDefinition[] = [],
+    defaultQueueName: string,
   ): QueueDefinition[] {
     const seen = new Set<string>()
     for (const { name } of queues) {
-      if (name === DEFAULT_QUEUE) {
+      if (name === defaultQueueName) {
         throw new Error(
-          `Queue name "${DEFAULT_QUEUE}" is reserved for the default queue. Use the module-level "concurrency" option instead.`,
+          `Queue name "${defaultQueueName}" is reserved for the default queue. Use the module-level options instead.`,
         )
       }
       if (seen.has(name)) {

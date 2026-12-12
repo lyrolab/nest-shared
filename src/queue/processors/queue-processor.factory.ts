@@ -11,10 +11,12 @@ import {
   WORKER_METADATA_KEY,
 } from "../queue.constants"
 import { JobRegistryService } from "../services/job-registry.service"
+import { JobRunnerService } from "../services/job-runner.service"
 import { BaseQueueProcessor } from "./base-queue.processor"
 
 export function createQueueProcessor(
   queueDefinition: QueueDefinition,
+  isDefaultQueue = queueDefinition.name === DEFAULT_QUEUE,
 ): Type<BaseQueueProcessor> {
   @Injectable()
   @Processor(queueDefinition.name)
@@ -24,20 +26,19 @@ export function createQueueProcessor(
     constructor(
       registry: JobRegistryService,
       @InjectQueue(queueDefinition.name) queue: Queue,
+      runner: JobRunnerService,
       @Optional()
       @Inject(QUEUE_MODULE_OPTIONS)
       options?: QueueModuleOptions,
     ) {
-      super(registry, queue)
+      super(registry, queue, runner)
 
       // The default queue's concurrency comes from the module-level option;
       // telemetry may only be known at DI time (forRootAsync), hence
       // constructor-time metadata instead of decorator worker options.
       const concurrency =
         queueDefinition.concurrency ??
-        (queueDefinition.name === DEFAULT_QUEUE
-          ? options?.concurrency
-          : undefined)
+        (isDefaultQueue ? options?.concurrency : undefined)
       const telemetry = options?.telemetry
 
       if (concurrency || telemetry) {

@@ -11,6 +11,7 @@ describe("JobRegistryService", () => {
   const createRegistry = (
     metadataList: Array<string | JobProcessorMetadata>,
     queueNames: string[] = [DEFAULT_QUEUE],
+    defaultQueueName?: string,
   ) => {
     const providers = metadataList.map((metadata) => ({
       instance: processor,
@@ -29,7 +30,7 @@ describe("JobRegistryService", () => {
       queueNames.map((name) => [name, {} as Queue]),
     )
 
-    return new JobRegistryService(discoveryService, queues)
+    return new JobRegistryService(discoveryService, queues, defaultQueueName)
   }
 
   it("normalizes string metadata to the default queue", () => {
@@ -86,5 +87,102 @@ describe("JobRegistryService", () => {
     const registry = createRegistry([{ name: "send_push", queue: "typo" }])
 
     expect(() => registry.getJobs()).toThrow(/send_push.*typo/)
+  })
+
+  it("uses the configured default queue for jobs that declare none", () => {
+    const registry = createRegistry(["my-job"], ["main", "sync"], "main")
+
+    expect(registry.getJob("my-job")?.queue).toBe("main")
+    expect(registry.resolveQueueName("ad-hoc-job")).toBe("main")
+  })
+
+  describe("register", () => {
+    const process = jest.fn()
+
+    it("adds a job whose processor is a plain function", async () => {
+      const registry = createRegistry([], [DEFAULT_QUEUE, "sync"])
+
+      await registry.register({
+        name: "refresh",
+        queue: "sync",
+        cron: "0 * * * *",
+        data: { full: true },
+        overlap: "allow",
+        process,
+      })
+
+      expect(registry.getJob("refresh")).toEqual({
+        name: "refresh",
+        queue: "sync",
+        cron: "0 * * * *",
+        data: { full: true },
+        overlap: "allow",
+        instance: { process },
+      })
+      expect(registry.resolveQueueName("refresh")).toBe("sync")
+    })
+
+    it("lists runtime and decorated jobs together", async () => {
+      const registry = createRegistry(["my-job"])
+
+      await registry.register({ name: "refresh", process })
+
+      expect(registry.getJobs().map((job) => job.name)).toEqual([
+        "refresh",
+        "my-job",
+      ])
+    })
+
+    it("keeps the first registration of a name on the same queue", async () => {
+      const registry = createRegistry([])
+      const second = jest.fn()
+
+      await registry.register({ name: "refresh", process })
+      await registry.register({ name: "refresh", process: second })
+
+      expect(registry.getJob("refresh")?.instance?.process).toBe(process)
+    })
+
+    it("throws when the name is already registered on another queue", async () => {
+      const registry = createRegistry([], [DEFAULT_QUEUE, "sync"])
+      await registry.register({ name: "refresh", queue: "sync", process })
+
+      expect(() => registry.register({ name: "refresh", process })).toThrow(
+        /refresh.*multiple queues/,
+      )
+    })
+
+    it("throws when a decorated job uses the name on another queue", async () => {
+      const registry = createRegistry(
+        [{ name: "refresh", queue: "sync" }],
+        [DEFAULT_QUEUE, "sync"],
+      )
+      await registry.register({ name: "refresh", process })
+
+      expect(() => registry.getJobs()).toThrow(/refresh.*multiple queues/)
+    })
+
+    it("throws when the queue is not declared", () => {
+      const registry = createRegistry([])
+
+      expect(() =>
+        registry.register({ name: "refresh", queue: "typo", process }),
+      ).toThrow(/refresh.*typo/)
+    })
+
+    it("tells listeners about new jobs only, and waits for them", async () => {
+      const registry = createRegistry([])
+      const seen: string[] = []
+      await registry.register({ name: "before", process })
+      registry.onRegister(async (job) => {
+        await Promise.resolve()
+        seen.push(job.name)
+      })
+
+      await registry.register({ name: "after", process })
+      await registry.register({ name: "after", process })
+
+      expect(seen).toEqual(["after"])
+    })
   })
 })
