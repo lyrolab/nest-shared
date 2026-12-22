@@ -13,13 +13,16 @@ import { KeycloakAdminOptions } from "../interfaces/keycloak-admin-options.inter
 import {
   ExecuteActionsEmailOptions,
   KeycloakCredential,
+  KeycloakIdentityLink,
   KeycloakUser,
   KeycloakUserPatch,
+  ListUsersOptions,
 } from "../interfaces/keycloak-user.interface"
 import { KEYCLOAK_ADMIN_OPTIONS } from "../keycloak-admin.constants"
 
 const DEFAULT_TIMEOUT_MS = 10_000
 const TOKEN_EXPIRY_MARGIN_MS = 30_000
+const DEFAULT_USERS_PAGE_SIZE = 100
 
 interface CachedToken {
   value: string
@@ -59,6 +62,25 @@ export class KeycloakAdminService {
     const response = await this.userRequest("GET", userId, "")
     await this.assertUserOk(response, userId, "read user")
     return toKeycloakUser(await this.readJson(response, "read user"))
+  }
+
+  /**
+   * Lists one page of the realm's users, sorted by username, without the service
+   * accounts. A page shorter than `max` is the last one.
+   */
+  async listUsers(options: ListUsersOptions = {}): Promise<KeycloakUser[]> {
+    const { first = 0, max = DEFAULT_USERS_PAGE_SIZE } = options
+    const response = await this.adminRequest("GET", "/users", {
+      query: { first, max, briefRepresentation: "false" },
+    })
+    this.assertOk(response, "list users")
+    const body = await this.readJson(response, "list users")
+    if (!Array.isArray(body)) {
+      throw new KeycloakAdminRequestError(
+        "Keycloak users response is malformed",
+      )
+    }
+    return body.map(toKeycloakUser)
   }
 
   /**
@@ -132,6 +154,45 @@ export class KeycloakAdminService {
     return body.map(toKeycloakCredential)
   }
 
+  /** Lists the identity providers the user can sign in with. */
+  async listIdentityLinks(userId: string): Promise<KeycloakIdentityLink[]> {
+    const response = await this.userRequest(
+      "GET",
+      userId,
+      "/federated-identity",
+    )
+    await this.assertUserOk(response, userId, "list identity links")
+    const body = await this.readJson(response, "list identity links")
+    if (!Array.isArray(body)) {
+      throw new KeycloakAdminRequestError(
+        "Keycloak identity links response is malformed",
+      )
+    }
+    return body.map(toKeycloakIdentityLink)
+  }
+
+  /**
+   * Removes the user's link to the identity provider with alias
+   * `identityProvider`. Succeeds when the user has no such link.
+   */
+  async removeIdentityLink(
+    userId: string,
+    identityProvider: string,
+  ): Promise<void> {
+    const alias = requirePathSegment(identityProvider, "identity provider")
+    const response = await this.userRequest(
+      "DELETE",
+      userId,
+      `/federated-identity/${encodeURIComponent(alias)}`,
+    )
+    // Keycloak answers 404 for a missing link and for a missing user alike.
+    if (response.status === 404) {
+      await this.getUser(userId)
+      return
+    }
+    await this.assertUserOk(response, userId, "remove identity link")
+  }
+
   /** Deletes the user whose Keycloak id (the token `sub`) is `userId`. */
   async deleteUser(userId: string): Promise<void> {
     const response = await this.userRequest("DELETE", userId, "")
@@ -146,7 +207,7 @@ export class KeycloakAdminService {
   ): Promise<Response> {
     return this.adminRequest(
       method,
-      `/users/${encodeURIComponent(this.requireUserId(userId))}${subPath}`,
+      `/users/${encodeURIComponent(requirePathSegment(userId, "user id"))}${subPath}`,
       request,
     )
   }
@@ -187,20 +248,6 @@ export class KeycloakAdminService {
         { cause: error },
       )
     }
-  }
-
-  // "." and ".." survive encodeURIComponent and would be normalized away by URL
-  // parsing, retargeting the request at the realm itself.
-  private requireUserId(userId: string): string {
-    if (
-      typeof userId !== "string" ||
-      userId.trim() === "" ||
-      userId === "." ||
-      userId === ".."
-    ) {
-      throw new KeycloakAdminRequestError("Invalid Keycloak user id")
-    }
-    return userId
   }
 
   private async adminRequest(
@@ -329,6 +376,20 @@ export class KeycloakAdminService {
   }
 }
 
+// "." and ".." survive encodeURIComponent and would be normalized away by URL
+// parsing, retargeting the request at a parent resource.
+function requirePathSegment(value: string, name: string): string {
+  if (
+    typeof value !== "string" ||
+    value.trim() === "" ||
+    value === "." ||
+    value === ".."
+  ) {
+    throw new KeycloakAdminRequestError(`Invalid Keycloak ${name}`)
+  }
+  return value
+}
+
 async function readErrorBody(response: Response): Promise<KeycloakErrorBody> {
   try {
     const body: unknown = await response.json()
@@ -415,6 +476,23 @@ function toKeycloakCredential(value: unknown): KeycloakCredential {
       typeof credential.createdDate === "number"
         ? credential.createdDate
         : undefined,
+  }
+}
+
+function toKeycloakIdentityLink(value: unknown): KeycloakIdentityLink {
+  const link = (value ?? {}) as Record<string, unknown>
+  if (
+    typeof link.identityProvider !== "string" ||
+    typeof link.userId !== "string"
+  ) {
+    throw new KeycloakAdminRequestError(
+      "Keycloak identity links response is malformed",
+    )
+  }
+  return {
+    identityProvider: link.identityProvider,
+    userId: link.userId,
+    userName: optionalString(link.userName),
   }
 }
 

@@ -7,11 +7,13 @@ import {
   KeycloakUserNotFoundError,
 } from "./errors/keycloak-admin.errors"
 import { KeycloakAdminOptions } from "./interfaces/keycloak-admin-options.interface"
+import { KeycloakUser } from "./interfaces/keycloak-user.interface"
 import { KeycloakAdminModule } from "./keycloak-admin.module"
 import { KeycloakAdminService } from "./services/keycloak-admin.service"
 
-const KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.4"
+const KEYCLOAK_IMAGE = "quay.io/keycloak/keycloak:26.8.2"
 const REALM = "nest-shared-it"
+const ADMIN_API_SCOPE = "kc-admin-api"
 const MANAGER_CLIENT = "user-manager"
 const UNPRIVILEGED_CLIENT = "no-roles"
 
@@ -63,10 +65,23 @@ class KeycloakFixture {
       standardFlowEnabled: false,
     })
     const id = locationId(created)
+    await this.assignAdminApiScope(id)
     const secret = (await (
       await this.admin("GET", `/${REALM}/clients/${id}/client-secret`)
     ).json()) as { value: string }
     return secret.value
+  }
+
+  private async assignAdminApiScope(clientUuid: string): Promise<void> {
+    const scopes = (await (
+      await this.admin("GET", `/${REALM}/client-scopes`)
+    ).json()) as { id: string; name: string }[]
+    const scope = scopes.find(({ name }) => name === ADMIN_API_SCOPE)
+    if (!scope) throw new Error(`missing client scope ${ADMIN_API_SCOPE}`)
+    await this.admin(
+      "PUT",
+      `/${REALM}/clients/${clientUuid}/default-client-scopes/${scope.id}`,
+    )
   }
 
   async grantManageUsers(clientId: string): Promise<void> {
@@ -124,6 +139,31 @@ class KeycloakFixture {
       value: password,
       temporary: false,
     })
+  }
+
+  async createIdentityProvider(alias: string): Promise<void> {
+    await this.admin("POST", `/${REALM}/identity-provider/instances`, {
+      alias,
+      providerId: "oidc",
+      config: {
+        clientId: "nest-shared",
+        clientSecret: "unused",
+        authorizationUrl: "https://idp.example.com/auth",
+        tokenUrl: "https://idp.example.com/token",
+      },
+    })
+  }
+
+  async linkIdentity(
+    userId: string,
+    alias: string,
+    identity: { userId: string; userName: string },
+  ): Promise<void> {
+    await this.admin(
+      "POST",
+      `/${REALM}/users/${userId}/federated-identity/${alias}`,
+      identity,
+    )
   }
 
   async userExists(id: string): Promise<boolean> {
@@ -321,6 +361,81 @@ describe("KeycloakAdminService against Keycloak", () => {
     await expect(service.logoutUser(userId)).resolves.toBeUndefined()
   })
 
+  it("lists and removes identity links, also when already gone", async () => {
+    await keycloak.createIdentityProvider("partner")
+    await keycloak.createIdentityProvider("other")
+    const userId = await keycloak.createUser("linked")
+    await keycloak.linkIdentity(userId, "partner", {
+      userId: "partner-1",
+      userName: "olive",
+    })
+    await keycloak.linkIdentity(userId, "other", {
+      userId: "other-1",
+      userName: "olive.o",
+    })
+    const service = await serviceFor(managerOptions())
+    const partner = {
+      identityProvider: "partner",
+      userId: "partner-1",
+      userName: "olive",
+    }
+    const other = {
+      identityProvider: "other",
+      userId: "other-1",
+      userName: "olive.o",
+    }
+
+    const links = await service.listIdentityLinks(userId)
+    expect(links).toHaveLength(2)
+    expect(links).toEqual(expect.arrayContaining([partner, other]))
+
+    await service.removeIdentityLink(userId, "partner")
+    expect(await service.listIdentityLinks(userId)).toEqual([other])
+
+    await service.removeIdentityLink(userId, "partner")
+    await service.removeIdentityLink(userId, "never-configured")
+    expect(await service.listIdentityLinks(userId)).toEqual([other])
+
+    await service.removeIdentityLink(userId, "other")
+    expect(await service.listIdentityLinks(userId)).toEqual([])
+  })
+
+  it("lists every user once by page, without service accounts", async () => {
+    const startedAt = Date.now()
+    const created = [
+      await keycloak.createUser("page-c", {
+        attributes: { locale: ["fr"] },
+      }),
+      await keycloak.createUser("page-a"),
+      await keycloak.createUser("page-b"),
+    ]
+    const service = await serviceFor(managerOptions())
+
+    const users: KeycloakUser[] = []
+    const max = 2
+    for (;;) {
+      const page = await service.listUsers({ first: users.length, max })
+      users.push(...page)
+      if (page.length < max) break
+    }
+
+    const usernames = users.map((user) => user.username)
+    expect(new Set(usernames).size).toBe(users.length)
+    expect(usernames).toEqual([...usernames].sort())
+    expect(users.map((user) => user.id)).toEqual(
+      expect.arrayContaining(created),
+    )
+    expect(
+      usernames.filter((username) => username.startsWith("service-account-")),
+    ).toEqual([])
+
+    const user = users.find(({ id }) => id === created[0])
+    expect(user?.attributes).toEqual({ locale: ["fr"] })
+    // The container's clock can differ slightly from the host's.
+    expect(user?.createdTimestamp).toBeGreaterThan(startedAt - 60_000)
+    expect(user?.createdTimestamp).toBeLessThan(Date.now() + 60_000)
+  })
+
   it("reports a missing user on every operation", async () => {
     const missing = "00000000-0000-0000-0000-000000000000"
     const service = await serviceFor(managerOptions())
@@ -331,6 +446,8 @@ describe("KeycloakAdminService against Keycloak", () => {
       () => service.logoutUser(missing),
       () => service.executeActionsEmail(missing, ["VERIFY_EMAIL"]),
       () => service.listCredentials(missing),
+      () => service.listIdentityLinks(missing),
+      () => service.removeIdentityLink(missing, "partner"),
     ]) {
       await expect(run()).rejects.toBeInstanceOf(KeycloakUserNotFoundError)
     }
@@ -375,7 +492,7 @@ describe("KeycloakAdminService against Keycloak", () => {
     )
   })
 
-  it("refuses to delete with a service account lacking manage-users", async () => {
+  it("refuses every call from a service account lacking manage-users", async () => {
     const userId = await keycloak.createUser("protected")
     const service = await serviceFor({
       ...managerOptions(),
@@ -386,6 +503,15 @@ describe("KeycloakAdminService against Keycloak", () => {
     await expect(service.deleteUser(userId)).rejects.toBeInstanceOf(
       KeycloakAdminForbiddenError,
     )
+    await expect(service.listUsers()).rejects.toBeInstanceOf(
+      KeycloakAdminForbiddenError,
+    )
+    await expect(service.listIdentityLinks(userId)).rejects.toBeInstanceOf(
+      KeycloakAdminForbiddenError,
+    )
+    await expect(
+      service.removeIdentityLink(userId, "partner"),
+    ).rejects.toBeInstanceOf(KeycloakAdminForbiddenError)
     expect(await keycloak.userExists(userId)).toBe(true)
   })
 })

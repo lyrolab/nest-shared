@@ -194,6 +194,46 @@ describe("KeycloakAdminStubService", () => {
     expect(await service.listCredentials("user-2")).toEqual([])
   })
 
+  it("lists users by page, sorted by username, without the deleted ones", async () => {
+    stub.seedUser({ id: "1", username: "carol", createdTimestamp: 3 })
+    stub.seedUser({ id: "2", username: "alice", createdTimestamp: 1 })
+    stub.seedUser({ id: "3", username: "bob", createdTimestamp: 2 })
+    stub.seedUser({ id: "4", username: "aaron" })
+    await service.deleteUser("4")
+
+    expect(await service.listUsers({ max: 2 })).toMatchObject([
+      { id: "2", createdTimestamp: 1 },
+      { id: "3", createdTimestamp: 2 },
+    ])
+    expect(await service.listUsers({ first: 2, max: 2 })).toMatchObject([
+      { id: "1", createdTimestamp: 3 },
+    ])
+    expect(await service.listUsers()).toHaveLength(3)
+    expect(stub.calls).toContainEqual({
+      operation: "listUsers",
+      options: { first: 2, max: 2 },
+    })
+  })
+
+  it("lists and removes seeded identity links", async () => {
+    const google = { identityProvider: "google", userId: "g-1" }
+    const github = { identityProvider: "github", userId: "42", userName: "o" }
+    stub.seedUser({ id: "user-1", identityLinks: [google, github] })
+
+    expect(await service.listIdentityLinks("user-1")).toEqual([google, github])
+
+    await service.removeIdentityLink("user-1", "google")
+    await service.removeIdentityLink("user-1", "google")
+
+    expect(await service.listIdentityLinks("user-1")).toEqual([github])
+    expect(await service.listIdentityLinks("user-2")).toEqual([])
+    expect(stub.calls).toContainEqual({
+      operation: "removeIdentityLink",
+      userId: "user-1",
+      identityProvider: "google",
+    })
+  })
+
   it("forgets a deleted user for every operation", async () => {
     stub.seedUser({ id: "user-1", email: "olive@example.com" })
 
@@ -206,6 +246,8 @@ describe("KeycloakAdminStubService", () => {
       () => service.logoutUser("user-1"),
       () => service.executeActionsEmail("user-1", ["VERIFY_EMAIL"]),
       () => service.listCredentials("user-1"),
+      () => service.listIdentityLinks("user-1"),
+      () => service.removeIdentityLink("user-1", "google"),
       () => service.deleteUser("user-1"),
     ]) {
       await expect(run()).rejects.toBeInstanceOf(KeycloakUserNotFoundError)

@@ -31,6 +31,23 @@ export interface KeycloakCredential {
   createdDate?: number
 }
 
+/** A user's account at an identity provider, which lets them sign in with it. */
+export interface KeycloakIdentityLink {
+  /** Alias of the identity provider in the realm. */
+  identityProvider: string
+  /** The user's id at the identity provider, not in this realm. */
+  userId: string
+  /** The user's name at the identity provider. */
+  userName?: string
+}
+
+export interface ListUsersOptions {
+  /** Number of users to skip (default `0`). */
+  first?: number
+  /** Page size (default `100`). */
+  max?: number
+}
+
 export interface ExecuteActionsEmailOptions {
   /** Client the link returns to after the actions. */
   clientId?: string
