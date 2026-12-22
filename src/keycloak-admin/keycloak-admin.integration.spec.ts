@@ -403,7 +403,7 @@ describe("KeycloakAdminService against Keycloak", () => {
   it("lists every user once by page, without service accounts", async () => {
     const startedAt = Date.now()
     const created = [
-      await keycloak.createUser("page-c", {
+      await keycloak.createUser("zzz-page-c", {
         attributes: { locale: ["fr"] },
       }),
       await keycloak.createUser("page-a"),

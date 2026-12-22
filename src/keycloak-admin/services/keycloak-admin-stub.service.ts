@@ -16,7 +16,7 @@ import { KeycloakAdminService } from "./keycloak-admin.service"
 
 export type KeycloakAdminStubCall =
   | { operation: "getUser"; userId: string }
-  | { operation: "listUsers"; options: ListUsersOptions }
+  | { operation: "listUsers"; options: ListUsersOptions; userId?: never }
   | { operation: "updateUser"; userId: string; patch: KeycloakUserPatch }
   | { operation: "logoutUser"; userId: string }
   | {
