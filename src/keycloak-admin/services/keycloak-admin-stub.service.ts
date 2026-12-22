@@ -7,13 +7,16 @@ import {
 import {
   ExecuteActionsEmailOptions,
   KeycloakCredential,
+  KeycloakIdentityLink,
   KeycloakUser,
   KeycloakUserPatch,
+  ListUsersOptions,
 } from "../interfaces/keycloak-user.interface"
 import { KeycloakAdminService } from "./keycloak-admin.service"
 
 export type KeycloakAdminStubCall =
   | { operation: "getUser"; userId: string }
+  | { operation: "listUsers"; options: ListUsersOptions; userId?: never }
   | { operation: "updateUser"; userId: string; patch: KeycloakUserPatch }
   | { operation: "logoutUser"; userId: string }
   | {
@@ -23,27 +26,38 @@ export type KeycloakAdminStubCall =
       options: ExecuteActionsEmailOptions
     }
   | { operation: "listCredentials"; userId: string }
+  | { operation: "listIdentityLinks"; userId: string }
+  | {
+      operation: "removeIdentityLink"
+      userId: string
+      identityProvider: string
+    }
   | { operation: "deleteUser"; userId: string }
 
 export type KeycloakStubUserSeed = Partial<Omit<KeycloakUser, "id">> & {
   id: string
   credentials?: KeycloakCredential[]
+  identityLinks?: KeycloakIdentityLink[]
 }
 
 type KeycloakAdminOperations = Pick<
   KeycloakAdminService,
   | "getUser"
+  | "listUsers"
   | "updateUser"
   | "logoutUser"
   | "executeActionsEmail"
   | "listCredentials"
+  | "listIdentityLinks"
+  | "removeIdentityLink"
   | "deleteUser"
 >
 
 /**
  * In-memory stand-in for {@link KeycloakAdminService}, provided by
  * `KeycloakAdminModule.forTest()`. Every user exists until deleted once; a user
- * never seeded reads as `{ id, username: id }` with no email and no credentials.
+ * never seeded reads as `{ id, username: id }` with no email, no
+ * credentials and no identity links.
  */
 @Injectable()
 export class KeycloakAdminStubService implements KeycloakAdminOperations {
@@ -51,9 +65,14 @@ export class KeycloakAdminStubService implements KeycloakAdminOperations {
   readonly deletedUserIds: string[] = []
   private readonly users = new Map<string, KeycloakUser>()
   private readonly credentials = new Map<string, KeycloakCredential[]>()
+  private readonly identityLinks = new Map<string, KeycloakIdentityLink[]>()
 
   /** Adds or replaces a user, as Keycloak stores it. */
-  seedUser({ credentials, ...seed }: KeycloakStubUserSeed): KeycloakUser {
+  seedUser({
+    credentials,
+    identityLinks,
+    ...seed
+  }: KeycloakStubUserSeed): KeycloakUser {
     const user: KeycloakUser = {
       ...this.defaultUser(seed.id),
       ...structuredClone(seed),
@@ -62,12 +81,27 @@ export class KeycloakAdminStubService implements KeycloakAdminOperations {
     user.email = user.email?.toLowerCase()
     this.users.set(user.id, user)
     if (credentials) this.credentials.set(user.id, structuredClone(credentials))
+    if (identityLinks) {
+      this.identityLinks.set(user.id, structuredClone(identityLinks))
+    }
     return structuredClone(user)
   }
 
   getUser(userId: string): Promise<KeycloakUser> {
     this.calls.push({ operation: "getUser", userId })
     return this.run(() => structuredClone(this.existingUser(userId)))
+  }
+
+  listUsers(options: ListUsersOptions = {}): Promise<KeycloakUser[]> {
+    this.calls.push({ operation: "listUsers", options: { ...options } })
+    const { first = 0, max = 100 } = options
+    return this.run(() =>
+      structuredClone(
+        [...this.users.values()]
+          .sort((a, b) => (a.username < b.username ? -1 : 1))
+          .slice(first, first + max),
+      ),
+    )
   }
 
   updateUser(userId: string, patch: KeycloakUserPatch): Promise<void> {
@@ -159,6 +193,30 @@ export class KeycloakAdminStubService implements KeycloakAdminOperations {
     })
   }
 
+  listIdentityLinks(userId: string): Promise<KeycloakIdentityLink[]> {
+    this.calls.push({ operation: "listIdentityLinks", userId })
+    return this.run(() => {
+      this.existingUser(userId)
+      return structuredClone(this.identityLinks.get(userId) ?? [])
+    })
+  }
+
+  removeIdentityLink(userId: string, identityProvider: string): Promise<void> {
+    this.calls.push({
+      operation: "removeIdentityLink",
+      userId,
+      identityProvider,
+    })
+    return this.run(() => {
+      this.existingUser(userId)
+      const links = this.identityLinks.get(userId) ?? []
+      this.identityLinks.set(
+        userId,
+        links.filter((link) => link.identityProvider !== identityProvider),
+      )
+    })
+  }
+
   deleteUser(userId: string): Promise<void> {
     this.calls.push({ operation: "deleteUser", userId })
     return this.run(() => {
@@ -166,6 +224,7 @@ export class KeycloakAdminStubService implements KeycloakAdminOperations {
       this.deletedUserIds.push(userId)
       this.users.delete(userId)
       this.credentials.delete(userId)
+      this.identityLinks.delete(userId)
     })
   }
 

@@ -1,5 +1,7 @@
 import * as http from "http"
 import {
+  KeycloakAdminForbiddenError,
+  KeycloakAdminRequestError,
   KeycloakUserConflictError,
   KeycloakUserNotFoundError,
   KeycloakUserValidationError,
@@ -135,6 +137,7 @@ describe("KeycloakAdminService user operations", () => {
         (s) => s.executeActionsEmail("user-1", ["VERIFY_EMAIL"]),
       ],
       ["listCredentials", (s) => s.listCredentials("user-1")],
+      ["listIdentityLinks", (s) => s.listIdentityLinks("user-1")],
       ["deleteUser", (s) => s.deleteUser("user-1")],
     ]
 
@@ -200,6 +203,54 @@ describe("KeycloakAdminService user operations", () => {
         attributes: {},
         requiredActions: [],
       })
+    })
+  })
+
+  describe("listUsers", () => {
+    it("lists the asked page with the full users", async () => {
+      keycloak.respond({
+        status: 200,
+        body: [userRepresentation, { id: "user-2", username: "pat" }],
+      })
+
+      const users = await service.listUsers({ first: 40, max: 20 })
+
+      expect(keycloak.requests).toMatchObject([
+        {
+          method: "GET",
+          path: "/admin/realms/acme/users",
+          query: { first: "40", max: "20", briefRepresentation: "false" },
+        },
+      ])
+      expect(users).toMatchObject([
+        {
+          id: "user-1",
+          createdTimestamp: 1793752873000,
+          attributes: { locale: ["en"] },
+        },
+        { id: "user-2", username: "pat" },
+      ])
+    })
+
+    it("lists the first 100 users by default", async () => {
+      keycloak.respond({ status: 200, body: [] })
+
+      expect(await service.listUsers()).toEqual([])
+      expect(keycloak.requests[0].query).toMatchObject({
+        first: "0",
+        max: "100",
+      })
+    })
+
+    it("reports a missing role and a malformed response", async () => {
+      keycloak.respond({ status: 403 }, { status: 200, body: {} })
+
+      await expect(service.listUsers()).rejects.toBeInstanceOf(
+        KeycloakAdminForbiddenError,
+      )
+      await expect(service.listUsers()).rejects.toBeInstanceOf(
+        KeycloakAdminRequestError,
+      )
     })
   })
 
@@ -373,6 +424,89 @@ describe("KeycloakAdminService user operations", () => {
         { method: "GET", path: `${USER_PATH}/credentials` },
       ])
     })
+  })
+
+  describe("listIdentityLinks", () => {
+    it("lists the links", async () => {
+      keycloak.respond({
+        status: 200,
+        body: [
+          { identityProvider: "google", userId: "g-1", userName: "olive" },
+          { identityProvider: "github", userId: "42" },
+        ],
+      })
+
+      expect(await service.listIdentityLinks("user-1")).toEqual([
+        { identityProvider: "google", userId: "g-1", userName: "olive" },
+        { identityProvider: "github", userId: "42" },
+      ])
+      expect(keycloak.requests).toMatchObject([
+        { method: "GET", path: `${USER_PATH}/federated-identity` },
+      ])
+    })
+
+    it.each([[{}], [[{ identityProvider: "google" }]]])(
+      "rejects the malformed response %j",
+      async (body) => {
+        keycloak.respond({ status: 200, body })
+
+        await expect(
+          service.listIdentityLinks("user-1"),
+        ).rejects.toBeInstanceOf(KeycloakAdminRequestError)
+      },
+    )
+  })
+
+  describe("removeIdentityLink", () => {
+    it("removes the link", async () => {
+      keycloak.respond({ status: 204 })
+
+      await service.removeIdentityLink("user-1", "my idp")
+
+      expect(keycloak.requests).toMatchObject([
+        {
+          method: "DELETE",
+          path: `${USER_PATH}/federated-identity/my%20idp`,
+        },
+      ])
+    })
+
+    it("succeeds when the link is already gone", async () => {
+      keycloak.respond(
+        { status: 404, body: { error: "Link not found" } },
+        { status: 200, body: userRepresentation },
+      )
+
+      await expect(
+        service.removeIdentityLink("user-1", "google"),
+      ).resolves.toBeUndefined()
+    })
+
+    it("reports a missing user", async () => {
+      keycloak.respond({ status: 404 }, { status: 404 })
+
+      await expect(
+        service.removeIdentityLink("user-1", "google"),
+      ).rejects.toBeInstanceOf(KeycloakUserNotFoundError)
+    })
+
+    it("reports a missing role", async () => {
+      keycloak.respond({ status: 403 })
+
+      await expect(
+        service.removeIdentityLink("user-1", "google"),
+      ).rejects.toBeInstanceOf(KeycloakAdminForbiddenError)
+    })
+
+    it.each(["", " ", ".", ".."])(
+      "refuses the identity provider %j without calling Keycloak",
+      async (alias) => {
+        await expect(
+          service.removeIdentityLink("user-1", alias),
+        ).rejects.toThrow("Invalid Keycloak identity provider")
+        expect(keycloak.requests).toEqual([])
+      },
+    )
   })
 
   describe("deleteUser", () => {
