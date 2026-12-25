@@ -1,13 +1,10 @@
 # ESLint Module — `@lyrolab/nest-shared/eslint`
 
-Shared ESLint configuration and custom NestJS architecture rules for the monorepo.
+Custom NestJS architecture rules for the monorepo.
 
 ## What Is This?
 
-Provides:
-
-1. **`nestArchitecturePlugin`** — an ESLint plugin with three custom rules that enforce NestJS architecture best practices
-2. **Shared ESLint config** — a flat config file (`eslint.config.mjs`) usable across projects
+Provides **`nestArchitecturePlugin`**, an ESLint plugin with three custom rules that enforce NestJS architecture best practices.
 
 ## Custom Rules
 
@@ -76,13 +73,9 @@ export default [
 
 ## What It Exports
 
-| Export | Type | Description |
-|--------|------|-------------|
-| `nestArchitecturePlugin` | object | ESLint plugin with `rules` and `configs.recommended` |
-| `noTypeormInNonRepository` | rule | Individual rule (via destructuring from source) |
-| `noRepositoryInController` | rule | Individual rule |
-| `noExportRepositoryInModule` | rule | Individual rule |
-
-## Related Files
-
-The root `eslint.config.mjs` at the project root contains the global ESLint configuration used for development of the nest-shared package itself.
+| Export                       | Type   | Description                                          |
+| ---------------------------- | ------ | ---------------------------------------------------- |
+| `nestArchitecturePlugin`     | object | ESLint plugin with `rules` and `configs.recommended` |
+| `noTypeormInNonRepository`   | rule   | Individual rule (via destructuring from source)      |
+| `noRepositoryInController`   | rule   | Individual rule                                      |
+| `noExportRepositoryInModule` | rule   | Individual rule                                      |

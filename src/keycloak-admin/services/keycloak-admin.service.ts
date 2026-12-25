@@ -393,9 +393,7 @@ function requirePathSegment(value: string, name: string): string {
 async function readErrorBody(response: Response): Promise<KeycloakErrorBody> {
   try {
     const body: unknown = await response.json()
-    return typeof body === "object" && body !== null
-      ? (body as KeycloakErrorBody)
-      : {}
+    return typeof body === "object" && body !== null ? body : {}
   } catch {
     return {}
   }

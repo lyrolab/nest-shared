@@ -33,9 +33,8 @@ async function connectionConfig(
     const tls = recovery.tls
     let ssl: ClientConfig["ssl"] = false
     if (tls) {
-      const { createSecureContext, checkServerIdentity } = await import(
-        "node:tls"
-      )
+      const { createSecureContext, checkServerIdentity } =
+        await import("node:tls")
       const { X509Certificate, createPrivateKey } = await import("node:crypto")
       try {
         createSecureContext({

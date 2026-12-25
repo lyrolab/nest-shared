@@ -35,7 +35,7 @@ describe("test database public API", () => {
   let worker: Record<string, string | undefined>
   beforeEach(() => {
     worker = {}
-    const original = ConfigService.prototype.get as (key: string) => unknown
+    const original: (key: string) => unknown = ConfigService.prototype.get
     jest.spyOn(ConfigService.prototype, "get").mockImplementation(function (
       this: ConfigService,
       key: string,

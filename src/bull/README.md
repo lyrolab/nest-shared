@@ -77,9 +77,9 @@ This means you can then use `BullModule.registerQueue()` in your feature modules
 
 ## Environment Variables
 
-| Variable | Required | Description |
-|----------|:--------:|-------------|
-| `REDIS_URL` | ✅ | Redis connection string |
+| Variable    | Required | Description             |
+| ----------- | :------: | ----------------------- |
+| `REDIS_URL` |    ✅    | Redis connection string |
 
 ## Related Modules
 

@@ -7,9 +7,9 @@ import { SubjectBeforeFilterHook } from "nest-casl"
 import { FindOptionsWhere, ObjectLiteral, Repository } from "typeorm"
 
 @Injectable()
-export abstract class BaseHook<T extends ObjectLiteral & { id: string }>
-  implements SubjectBeforeFilterHook<T, Request>
-{
+export abstract class BaseHook<
+  T extends ObjectLiteral & { id: string },
+> implements SubjectBeforeFilterHook<T, Request> {
   abstract entity: new () => T
   abstract param: string
   relations: string[] = []

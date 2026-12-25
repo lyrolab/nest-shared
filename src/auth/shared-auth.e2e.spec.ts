@@ -4,7 +4,7 @@ import { Test } from "@nestjs/testing"
 import * as crypto from "crypto"
 import * as http from "http"
 import * as jwt from "jsonwebtoken"
-import * as request from "supertest"
+import { agent as request, Response } from "supertest"
 import { Public } from "./decorators/public.decorator"
 import { Roles } from "./decorators/roles.decorator"
 import { JwtAuthGuard } from "./guards/jwt-auth.guard"
@@ -168,8 +168,7 @@ describe("SharedAuthModule with roles and provisioning (e2e)", () => {
       .set("Authorization", `Bearer ${tokenA}`)
       .expect(200)
 
-    const idOf = (response: request.Response) =>
-      (response.body as { id: string }).id
+    const idOf = (response: Response) => (response.body as { id: string }).id
     expect(idOf(a1)).not.toBe(idOf(b))
     expect(idOf(a2)).toBe(idOf(a1))
   })

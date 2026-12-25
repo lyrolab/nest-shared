@@ -22,7 +22,8 @@ nest-shared/
 │   ├── redis/        # Low-level Redis config
 │   └── storage/      # Object storage on S3, in memory for tests
 ├── package.json      # Exports map — each module has its own entry
-├── eslint.config.mjs # Root ESLint config
+├── oxlint.config.mts # Oxlint config of this repo (own preset, from dist)
+├── oxfmt.config.mts  # Oxfmt config of this repo (own preset, from dist)
 └── README.md         # Module catalog table
 ```
 
@@ -101,8 +102,9 @@ npm run build
 # Test
 npm test
 
-# Lint
+# Lint and format (add :check for the read-only CI variants)
 npm run lint
+npm run format
 
 # Watch mode
 npm run dev

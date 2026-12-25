@@ -1,7 +1,7 @@
 import { NestFactory } from "@nestjs/core"
 import { NestExpressApplication } from "@nestjs/platform-express"
 import { OpenAPIObject } from "@nestjs/swagger"
-import * as request from "supertest"
+import { agent as request } from "supertest"
 import { configureApp, ConfigureAppOptions } from "./configure-app"
 import { TestAppModule } from "./test-app.fixture"
 
