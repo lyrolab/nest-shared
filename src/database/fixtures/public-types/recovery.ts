@@ -30,7 +30,7 @@ export async function recoverSaved(
   } catch (error) {
     if (error instanceof TestDatabaseRecoveryError) {
       const safe: string = `${error.code}:${error.phase}:${error.outcome}:${error.failures.map((failure) => failure.code).join(",")}`
-      throw new Error(safe)
+      throw new Error(safe, { cause: error })
     }
     throw error
   }

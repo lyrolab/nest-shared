@@ -9,7 +9,7 @@ import {
 } from "@nestjs/common"
 import { Test } from "@nestjs/testing"
 import { Request } from "express"
-import * as request from "supertest"
+import { agent as request } from "supertest"
 import { App } from "supertest/types"
 import { GenericContainer, StartedTestContainer } from "testcontainers"
 import { RedisConfig } from "../redis/redis.config"

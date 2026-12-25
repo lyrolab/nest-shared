@@ -2,7 +2,6 @@ import { NotFoundException } from "@nestjs/common"
 import { ModuleRef } from "@nestjs/core"
 import { randomUUID } from "crypto"
 import { Request } from "express"
-import { Repository } from "typeorm"
 import { BaseHook } from "./base.hook"
 
 class Board {
@@ -28,9 +27,7 @@ describe("BaseHook", () => {
   beforeEach(() => {
     repository = { findOne: jest.fn() }
     moduleRef = {
-      get: jest
-        .fn()
-        .mockReturnValue(repository as unknown as Repository<Board>),
+      get: jest.fn().mockReturnValue(repository),
     } as unknown as ModuleRef
     hook = new TestHook(moduleRef)
   })

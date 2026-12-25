@@ -11,8 +11,10 @@ export interface KeycloakAdminOptions {
   timeoutMs?: number
 }
 
-export interface KeycloakAdminAsyncOptions
-  extends Pick<ModuleMetadata, "imports"> {
+export interface KeycloakAdminAsyncOptions extends Pick<
+  ModuleMetadata,
+  "imports"
+> {
   useFactory: (
     ...args: any[]
   ) => Promise<KeycloakAdminOptions> | KeycloakAdminOptions

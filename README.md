@@ -176,10 +176,15 @@ Database acceptance tests need PostgreSQL. Follow the [local verification recipe
 ### Code Quality
 
 ```bash
-npm run lint        # ESLint
-npx lint-staged     # Pre-commit checks
-npm test            # Jest
+npm run lint          # Oxlint, with fixes
+npm run lint:check    # Oxlint, as CI runs it
+npm run format        # Oxfmt
+npm run format:check  # Oxfmt, as CI runs it
+npx lint-staged       # Pre-commit checks
+npm test              # Jest
 ```
+
+Both tools use this package's own presets through its built `dist`, which `npm install` creates. After changing `src/oxlint` or `src/oxfmt`, run `npm run build` before linting.
 
 ## Publishing
 

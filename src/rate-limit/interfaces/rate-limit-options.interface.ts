@@ -38,8 +38,10 @@ export interface RateLimitModuleOptions {
   onStorageError?: "allow" | "deny"
 }
 
-export interface RateLimitModuleAsyncOptions
-  extends Pick<ModuleMetadata, "imports"> {
+export interface RateLimitModuleAsyncOptions extends Pick<
+  ModuleMetadata,
+  "imports"
+> {
   useFactory: (
     ...args: any[]
   ) => Promise<RateLimitModuleOptions> | RateLimitModuleOptions
