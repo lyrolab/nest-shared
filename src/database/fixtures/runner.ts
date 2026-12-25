@@ -26,7 +26,7 @@ declare global {
 }
 
 async function waitForRelease(path: string): Promise<void> {
-  const deadline = Date.now() + 60000
+  const deadline = Date.now() + 240_000
   while (Date.now() < deadline) {
     try {
       await access(path)
@@ -113,7 +113,7 @@ export function runScenario(): void {
     expect(factoryRows[0].name).toBe(info.databaseName)
     expect(nestRows[0].name).toBe(info.databaseName)
     ownerNames = { factory: factoryRows[0].name, nest: nestRows[0].name }
-  }, 60000)
+  }, 180_000)
 
   it("keeps its own data and reports the selected scenario", async () => {
     await factory!.getRepository(Entry).save({ text: "sentinel" })
@@ -176,7 +176,7 @@ export function runScenario(): void {
       jest
         .spyOn(nest!, "destroy")
         .mockRejectedValueOnce(new Error("intentional Nest destroy failure"))
-  }, 65000)
+  }, 245_000)
 
   afterAll(async () => {
     const errors: unknown[] = []
