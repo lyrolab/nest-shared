@@ -29,7 +29,8 @@ function diagnostic(error) {
   }
 }
 
-const closeBudgetMs = 1000
+const closeBudgetMs = 4000
+const hangMs = 30_000
 const gracefulMs = Math.floor(closeBudgetMs / 2)
 const workMs = 100
 const ready = Buffer.from([82, 0, 0, 0, 8, 0, 0, 0, 0, 90, 0, 0, 0, 5, 73])
@@ -77,24 +78,27 @@ async function child(scenario, port, certificateDir) {
     if (message === "phase") notifyPhase()
   })
   const connecting = session
-    .connect(4000)
+    .connect(hangMs)
     .then(() => {
       if (scenario.phase === "active" && session.healthy) {
         dispatches++
-        return session.query("SELECT 1", [], "inspect", 4000)
+        return session.query("SELECT 1", [], "inspect", hangMs)
       }
     })
     .catch((error) => {
       assert.equal(error.code, "DATABASE_FAILURE")
       primaryFailed = true
     })
-  await within(atPhase, 4000, "Fixture phase not reached")
+  await within(atPhase, hangMs, "Fixture phase not reached")
   if (scenario.interrupt)
     await new Promise((resolve) => setTimeout(resolve, workMs))
   else if (scenario.phase !== "active")
-    await within(connecting, 4000, "Connection did not settle")
+    await within(connecting, hangMs, "Connection did not settle")
   const closeStarted = performance.now()
-  if (scenario.interrupt) session.interrupt()
+  if (scenario.interrupt) {
+    session.interrupt()
+    process.send("interrupted")
+  }
   let closeFailed = false
   try {
     await session.close(closeBudgetMs)
@@ -202,6 +206,10 @@ async function configurationChild(scenario, port, certificateDir) {
       ? setTimeout(() => controller.abort(), 20)
       : undefined
   const started = performance.now()
+  let turned = false
+  setImmediate(() => {
+    turned = true
+  })
   await assert.rejects(
     recoverTestDatabase({
       base: {
@@ -220,7 +228,8 @@ async function configurationChild(scenario, port, certificateDir) {
   )
   const elapsedMs = Math.ceil(performance.now() - started)
   clearTimeout(timer)
-  assert.ok(elapsedMs < 80)
+  // Refusal within one event-loop turn cannot have waited for a timer, the pool or a file.
+  assert.equal(turned, false)
   await jobs
   await new Promise((resolve) => setTimeout(resolve, 100))
   assert.equal(fileWork, 0)
@@ -241,7 +250,8 @@ async function configurationChild(scenario, port, certificateDir) {
 
 async function probe(scenario, certificateDir) {
   const peers = new Set()
-  const timers = new Set()
+  let interrupted
+  const interruption = new Promise((resolve) => (interrupted = resolve))
   let childProcess
   let queries = 0
   let secure = false
@@ -275,11 +285,9 @@ async function probe(scenario, certificateDir) {
           if (scenario.phase === "startup") {
             phase()
             // A late ReadyForQuery must never resume work after interruption.
-            const timer = setTimeout(() => {
-              timers.delete(timer)
+            void interruption.then(() => {
               if (!socket.destroyed && socket.writable) socket.write(ready)
-            }, 350)
-            timers.add(timer)
+            })
           } else {
             socket.write(ready)
             if (scenario.phase === "idle") phase()
@@ -338,6 +346,9 @@ async function probe(scenario, certificateDir) {
     ],
     { stdio: ["ignore", "pipe", "pipe", "ipc"] },
   )
+  childProcess.on("message", (message) => {
+    if (message === "interrupted") interrupted()
+  })
   const exited = once(childProcess, "exit")
   let output = ""
   let stderr = ""
@@ -346,7 +357,7 @@ async function probe(scenario, certificateDir) {
   try {
     const [code, signal] = await within(
       exited,
-      6000,
+      hangMs,
       "Child failed natural exit",
     )
     if (code !== 0) {
@@ -386,7 +397,6 @@ async function probe(scenario, certificateDir) {
       }),
     )
   } finally {
-    for (const timer of timers) clearTimeout(timer)
     for (const peer of peers) peer.destroy()
     if (childProcess.exitCode === null && childProcess.signalCode === null) {
       childProcess.kill()

@@ -11,17 +11,55 @@ const scenarios = [
   ...require("./recovery-fault-scenarios.json"),
 ]
 const auditFile = process.argv[4]
-function audit(event, details = {}) {
-  if (auditFile)
-    fs.appendFileSync(
-      auditFile,
-      JSON.stringify({ event, time: Date.now(), ...details }) + "\n",
-      { mode: 0o600 },
-    )
-}
+const poolBarrier = process.argv[5]
 const scenario = scenarios.find((entry) => entry.name === process.argv[3])
+const kill = process.kill.bind(process)
+// An orphan's live ppid is whichever process adopted it, so only the initial one is the caller.
+const launcherPid = process.ppid
+let callerKilled = false
+function audit(event, details = {}) {
+  if (!auditFile) return
+  fs.appendFileSync(auditFile, JSON.stringify({ event, ...details }) + "\n", {
+    mode: 0o600,
+  })
+  // Killing the caller from the event itself leaves no polling delay in which it could act.
+  if (event === scenario.callerDeath && !callerKilled) {
+    callerKilled = true
+    kill(event === "result" ? process.pid : launcherPid, "SIGKILL")
+  }
+}
 
-function saturate(iterations = 8_000_000) {
+// Opening a FIFO without a writer holds a pool thread until the process dies, at no CPU cost.
+function occupyPool() {
+  for (let thread = 0; thread < 4; thread++)
+    fs.open(poolBarrier, "r", () => audit("pool-released"))
+}
+
+const fenceMarginMs = 40
+// These timers share the event loop of the fence they check, and Node runs due timers in
+// expiry order. CPU starvation therefore delays both, and only a late fence loses.
+function superviseFence() {
+  let closeBudgetMs = 1000
+  const expectDisposalWithin = (ms, limit) =>
+    setTimeout(() => {
+      audit("overdue", { limit })
+      kill(process.pid, "SIGTERM")
+    }, ms + fenceMarginMs).unref()
+  const expectFence = (limit) => expectDisposalWithin(closeBudgetMs / 2, limit)
+  process.prependListener("message", (message) => {
+    if (message.type === "start") closeBudgetMs = message.input.closeTimeoutMs
+    if (Number.isFinite(message.closeUntil))
+      expectDisposalWithin(message.closeUntil - Date.now(), "ceiling")
+  })
+  const send = process.send.bind(process)
+  process.send = (message, ...args) => {
+    if (message.type === "result") expectFence("result")
+    return send(message, ...args)
+  }
+  return expectFence
+}
+
+function saturate(iterations) {
   return Promise.all(
     Array.from(
       { length: 4 },
@@ -46,10 +84,6 @@ function acquisitionFixture() {
   if (scenario.callerDeath) {
     audit("child-start", { pid: process.pid })
     process.prependListener("message", (message) => {
-      if (message.type === "start")
-        audit("ceiling", { until: message.closeUntil })
-      if (message.type === "close" || message.type === "cancel")
-        audit("ceiling", { until: message.closeUntil })
       if (message.type === "finish") audit("finish")
     })
     process.on("disconnect", () => audit("disconnect"))
@@ -69,13 +103,23 @@ function acquisitionFixture() {
         setTimeout(() => process.emit("disconnect"), 60)
       })
     }
-    const kill = process.kill.bind(process)
     process.kill = (pid, signal) => {
       assert.equal(pid, process.pid)
       assert.equal(signal, "SIGKILL")
       audit("self-disposal")
       return kill(pid, signal)
     }
+  }
+  const expectFence = superviseFence()
+  let supervising = false
+  // The runtime arms its fence in its own disconnect listener, so check after all listeners.
+  process.on("disconnect", () => {
+    if (supervising) process.nextTick(expectFence, "disconnect")
+  })
+  const superviseChild = () => {
+    require("../../../dist/database/internal/test-database-recovery-child.js")
+    supervising = true
+    if (!process.connected) expectFence("disconnect")
   }
   const report = (event) => {
     audit(event)
@@ -96,7 +140,7 @@ function acquisitionFixture() {
     const dns = require("node:dns")
     const lookup = dns.lookup
     dns.lookup = function (...args) {
-      void saturate()
+      occupyPool()
       const callback = args.pop()
       report("acquisition")
       return lookup.call(this, ...args, (...values) => {
@@ -107,7 +151,7 @@ function acquisitionFixture() {
   } else {
     const derive = crypto.webcrypto.subtle.deriveBits
     crypto.webcrypto.subtle.deriveBits = function (...args) {
-      void saturate()
+      occupyPool()
       report("acquisition")
       return observe(derive.apply(this, args))
     }
@@ -118,14 +162,8 @@ function acquisitionFixture() {
     report("query")
     return query.apply(this, args)
   }
-  if (scenario.callerDeath === "child-start")
-    setTimeout(
-      () =>
-        require("../../../dist/database/internal/test-database-recovery-child.js"),
-      50,
-    )
-  else
-    require("../../../dist/database/internal/test-database-recovery-child.js")
+  if (scenario.callerDeath === "child-start") setTimeout(superviseChild, 50)
+  else superviseChild()
 }
 
 function childFixture() {
@@ -138,7 +176,7 @@ function childFixture() {
   }
   if (scenario.backpressure) {
     process.send({ version: 1, type: "ready" }, () => {
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 8000)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0)
     })
     return
   }
@@ -157,9 +195,10 @@ function childFixture() {
       if (scenario.crash === "permit") process.kill(process.pid, "SIGKILL")
     }
   })
+  if (scenario.terminalNative) superviseFence()
   const originalSend = process.send.bind(process)
   process.send = (message, ...args) => {
-    if (scenario.terminalNative && message.type === "result") void saturate()
+    if (scenario.terminalNative && message.type === "result") occupyPool()
     if (scenario.unpermittedResult && message.type === "ready")
       message = { version: 1, type: "result", outcome: "removed", failures: [] }
     if (scenario.badReady && message.type === "ready")
@@ -257,6 +296,13 @@ function childFixture() {
 }
 
 async function caller() {
+  // A budget that a scenario must exhaust costs real time but still has to cover starting the
+  // child on a busy machine. The others only bound a failure.
+  const workMs =
+    scenario.acquisition || scenario.code === "DEADLINE_EXCEEDED"
+      ? 10_000
+      : 15_000
+  const closeMs = scenario.closeTimeoutMs ?? (scenario.forced ? 3000 : 10_000)
   const trace = []
   const spawn = childProcess.spawn
   let owned,
@@ -272,6 +318,7 @@ async function caller() {
   let database
   let server,
     directory,
+    barrier,
     material,
     secure = false,
     clientVerified = false,
@@ -281,13 +328,22 @@ async function caller() {
     emergencyWatchdog = false
   let connections = 0
   let port = 5432
+  const holdsPool = scenario.acquisition || scenario.terminalNative
+  if (scenario.tls || holdsPool)
+    directory = auditFile
+      ? path.dirname(auditFile)
+      : fs.mkdtempSync(
+          path.join(
+            process.env.PAPERCLIP_RUN_SCRATCH_DIR ??
+              require("node:os").tmpdir(),
+            "recovery-fixture-",
+          ),
+        )
+  if (holdsPool) {
+    barrier = path.join(directory, "pool.fifo")
+    childProcess.execFileSync("mkfifo", [barrier])
+  }
   if (scenario.tls) {
-    directory = fs.mkdtempSync(
-      path.join(
-        process.env.PAPERCLIP_RUN_SCRATCH_DIR ?? require("node:os").tmpdir(),
-        "recovery-tls-",
-      ),
-    )
     const certificate = (prefix, mismatch) => {
       childProcess.execFileSync(
         "openssl",
@@ -560,7 +616,8 @@ async function caller() {
               __filename,
               "--engine",
               scenario.name,
-              ...(auditFile ? [auditFile] : []),
+              auditFile ?? "",
+              ...(barrier ? [barrier] : []),
             ],
         options,
       )
@@ -570,12 +627,12 @@ async function caller() {
         emergencyTimer = setTimeout(() => {
           emergencyWatchdog = true
           originalKill("SIGKILL")
-        }, 1500)
+        }, workMs + closeMs)
       }
       const emit = owned.emit
       owned.emit = function (event, ...values) {
         if (event === "exit" && scenario.delayedExit) {
-          setTimeout(() => emit.call(this, event, ...values), 600)
+          setTimeout(() => emit.call(this, event, ...values), closeMs + 200)
           return true
         }
         if (
@@ -667,13 +724,6 @@ async function caller() {
     )
     if (scenario.preabort) controller.abort()
     const jobs = scenario.parentPool ? saturate(1_000_000) : Promise.resolve()
-    const workMs =
-      scenario.acquisition || scenario.noReady || scenario.backpressure
-        ? 500
-        : scenario.stall
-          ? 500
-          : 2000
-    const closeMs = scenario.closeTimeoutMs ?? 400
     const started = performance.now()
     try {
       const recovering = recoverTestDatabase({
@@ -791,6 +841,8 @@ async function caller() {
   }
 }
 
+const hangMs = 60_000
+
 async function observeCallerDeath(entry) {
   const directory = fs.mkdtempSync(
     path.join(
@@ -808,10 +860,8 @@ async function observeCallerDeath(entry) {
     { stdio: ["ignore", "ignore", "pipe"] },
   )
   let stderr = "",
-    killedAt,
     recoveryPid,
-    endedAt,
-    watchdog = false
+    disposed = false
   const exit = new Promise((resolve) =>
     child.once("close", (code, signal) => resolve({ code, signal })),
   )
@@ -829,72 +879,59 @@ async function observeCallerDeath(entry) {
       : []
   // An orphan is no longer our ChildProcess; Linux exposes termination independently.
   const terminated = (pid) => {
+    // Reaping between open and read reports ESRCH instead of ENOENT.
     try {
       const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8")
       return ["Z", "X"].includes(
         stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0],
       )
     } catch (error) {
-      if (error.code === "ENOENT") return true
+      if (["ENOENT", "ESRCH"].includes(error.code)) return true
       throw error
     }
   }
   try {
-    const until = Date.now() + 5000
-    while (Date.now() < until) {
-      const events = read()
-      recoveryPid = events.find((event) => event.event === "child-start")?.pid
-      if (
-        !killedAt &&
-        events.some((event) => event.event === entry.callerDeath)
-      ) {
-        killedAt = Date.now()
-        child.kill("SIGKILL")
-      }
-      if (killedAt && recoveryPid && terminated(recoveryPid)) {
-        endedAt = Date.now()
-        break
-      }
-      await new Promise((resolve) => setTimeout(resolve, 2))
+    const until = Date.now() + hangMs
+    while (!disposed && Date.now() < until) {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      recoveryPid ??= read().find((event) => event.event === "child-start")?.pid
+      disposed =
+        (child.exitCode !== null || child.signalCode !== null) &&
+        (!recoveryPid || terminated(recoveryPid))
     }
-    if (!endedAt) {
-      watchdog = true
-      if (recoveryPid) process.kill(recoveryPid, "SIGKILL")
-      child.kill("SIGKILL")
-    }
-    assert.equal(watchdog, false, "Recovery child did not self-dispose")
-    assert.deepEqual(await exit, { code: null, signal: "SIGKILL" })
+    assert.equal(
+      disposed,
+      true,
+      `Recovery child did not self-dispose: ${JSON.stringify(read())}`,
+    )
+    assert.deepEqual(
+      await exit,
+      { code: null, signal: "SIGKILL" },
+      `Caller outlived ${entry.callerDeath}: ${stderr.slice(0, 700)}`,
+    )
     const events = read()
     assert.equal(stderr, "")
     assert.equal(
       events.filter((event) => event.event === "acquisition").length,
       entry.callerDeath === "child-start" ? 0 : 1,
     )
-    assert.equal(events.filter((event) => event.event === "settled").length, 0)
+    assert.deepEqual(
+      events.filter((event) =>
+        ["overdue", "settled", "pool-released"].includes(event.event),
+      ),
+      [],
+      "The child outlived its disposal fence or its native work settled",
+    )
     assert.equal(events.filter((event) => event.event === "query").length, 0)
     assert.equal(
       events.filter((event) => event.event === "self-disposal").length,
       entry.callerDeath === "child-start" ? 0 : 1,
     )
     assert.ok(events.some((event) => event.event === "disconnect"))
-    assert.ok(
-      endedAt <=
-        Math.min(
-          ...events
-            .filter((event) => event.event === "ceiling")
-            .map((event) => event.until),
-        ) +
-          40,
-    )
-    assert.ok(endedAt - killedAt < 400)
     const result = events.find((event) => event.event === "result")
     if (!["child-start", "acquisition"].includes(entry.callerDeath)) {
       assert.equal(result.outcome, "not-attempted")
       assert.equal(result.failures[0].code, "DEADLINE_EXCEEDED")
-      assert.ok(
-        endedAt <= result.time + 240,
-        "Repeated events extended the terminal fence",
-      )
     }
     console.log(
       JSON.stringify({
@@ -902,8 +939,6 @@ async function observeCallerDeath(entry) {
         passed: true,
         intentionalCallerDeath: true,
         childSelfDisposal: entry.callerDeath !== "child-start",
-        disposalMs: endedAt - killedAt,
-        watchdog: false,
       }),
     )
   } finally {
@@ -916,11 +951,8 @@ async function observeCallerDeath(entry) {
     fs.rmSync(directory, { recursive: true, force: true })
   }
 }
-async function main() {
-  for (const entry of scenarios.filter(
-    (entry) =>
-      process.argv[2] !== "--only" || entry.name.includes(process.argv[3]),
-  )) {
+async function lane(entries) {
+  for (let entry = entries.shift(); entry; entry = entries.shift()) {
     if (entry.callerDeath) {
       await observeCallerDeath(entry)
       continue
@@ -945,7 +977,7 @@ async function main() {
         new Promise((_, reject) => {
           timer = setTimeout(
             () => reject(new Error("Caller did not exit")),
-            8000,
+            hangMs,
           )
         }),
       ])
@@ -970,6 +1002,18 @@ async function main() {
       }
     }
   }
+}
+async function main() {
+  const entries = scenarios.filter(
+    (entry) =>
+      process.argv[2] !== "--only" || entry.name.includes(process.argv[3]),
+  )
+  // Most scenarios wait on a real deadline, so lanes overlap idle time rather than work.
+  const lanes = await Promise.allSettled(
+    Array.from({ length: 4 }, () => lane(entries)),
+  )
+  for (const { status, reason } of lanes)
+    if (status === "rejected") throw reason
 }
 if (process.argv[2] === "--engine") childFixture()
 else

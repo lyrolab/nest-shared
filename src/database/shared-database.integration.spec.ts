@@ -15,6 +15,10 @@ import { createTlsProxy } from "./fixtures/tls-proxy"
 import { FailingSchema1700000000001 } from "./fixtures/failing.migration"
 import { Person, Tag, Note, Entry } from "./fixtures/records.entity"
 
+// Cold ts-jest compilation and real DDL can outlast the default 5 s on a busy machine.
+// A test that times out also leaves the shared module busy, which fails every later test.
+jest.setTimeout(120_000)
+
 const environment = new ConfigService()
 const suppliedUrl = environment.get<string>("DATABASE_URL")
 if (environment.get("CI") && !suppliedUrl)
@@ -337,7 +341,7 @@ integration("owned PostgreSQL public boundary", () => {
     }
     await Database.resetTestDatabase()
     await absent(info.databaseName)
-  }, 15000)
+  })
 
   it("preserves a real migration error when factory cleanup also fails", async () => {
     Database.forTest({
@@ -424,7 +428,7 @@ integration("owned PostgreSQL public boundary", () => {
 
   it("rejects replaced ownership and preserves the replacement sentinel", async () => {
     await verifyChild(await childRun("replacement"), 1)
-  }, 120000)
+  })
 
   it.each([
     `雪" space%_${randomUUID()}`,
@@ -492,7 +496,7 @@ integration("owned PostgreSQL public boundary", () => {
             new Promise<never>((_, reject) => {
               timer = setTimeout(
                 () => reject(new Error("Fixture message deadline")),
-                15000,
+                60_000,
               )
             }),
           ])
@@ -524,7 +528,7 @@ integration("owned PostgreSQL public boundary", () => {
   async function stopCreator(run: Awaited<ReturnType<typeof retainedCreator>>) {
     run.child.kill("SIGKILL")
     expect((await run.exit).signal).toBe("SIGKILL")
-    const deadline = Date.now() + 5000
+    const deadline = Date.now() + 30_000
     while (Date.now() < deadline) {
       const [{ count }] = await admin.query<{ count: string }[]>(
         "SELECT count(*) FROM pg_stat_activity WHERE datname = $1",
@@ -534,6 +538,19 @@ integration("owned PostgreSQL public boundary", () => {
       await new Promise((resolveWait) => setTimeout(resolveWait, 20))
     }
     throw new Error("Creator connection did not leave")
+  }
+
+  async function backendGone(pid: number) {
+    const deadline = Date.now() + 30_000
+    while (Date.now() < deadline) {
+      const rows = await admin.query<unknown[]>(
+        "SELECT 1 FROM pg_stat_activity WHERE pid = $1",
+        [pid],
+      )
+      if (!rows.length) return
+      await new Promise((resolveWait) => setTimeout(resolveWait, 20))
+    }
+    throw new Error("Abandoned DROP did not finish")
   }
 
   async function freshRecovery(
@@ -562,7 +579,7 @@ integration("owned PostgreSQL public boundary", () => {
             timer = setTimeout(() => {
               run.child.kill("SIGKILL")
               reject(new Error("Recovery failed to exit naturally"))
-            }, 5000)
+            }, 30_000)
           }),
         ]),
       ).toEqual({ code: 0, signal: null })
@@ -618,7 +635,7 @@ integration("owned PostgreSQL public boundary", () => {
           await run.exit
         }
     }
-  }, 60000)
+  })
 
   it.each(['quoted"base', "雪😀".repeat(7)])(
     "recovers original identities with a %s base",
@@ -651,7 +668,6 @@ integration("owned PostgreSQL public boundary", () => {
         externalDatabases.delete(baseName)
       }
     },
-    30000,
   )
 
   it("serializes concurrent fresh recovery and permits an explicit retry", async () => {
@@ -676,7 +692,7 @@ integration("owned PostgreSQL public boundary", () => {
       result: { status: "already-absent" },
     })
     externalDatabases.delete(creator.input.database.databaseName)
-  }, 30000)
+  })
 
   it("refuses two recovery callers behind a real held lifecycle lock", async () => {
     const creator = await retainedCreator()
@@ -710,7 +726,7 @@ integration("owned PostgreSQL public boundary", () => {
       result: { status: "removed" },
     })
     externalDatabases.delete(creator.input.database.databaseName)
-  }, 30000)
+  })
 
   it.each(["deadline", "cancellation"])(
     "bounds a real connected-target DROP with %s and retries explicitly",
@@ -722,18 +738,27 @@ integration("owned PostgreSQL public boundary", () => {
         type: "postgres",
         url: targetUrl(recoveryBaseUrl, name),
       }).initialize()
+      const holder = peer.createQueryRunner()
+      const timeoutMs = mode === "deadline" ? 15_000 : 30_000
+      let dropping: { pid: number; since: number } | undefined
       try {
-        const started = Date.now()
+        if (mode === "deadline") {
+          // PostgreSQL refuses a DROP after waiting 5 s for its peer. Waiting for this lock
+          // instead keeps it active until the deadline, however slowly recovery started.
+          await holder.startTransaction()
+          await holder.query(`COMMENT ON DATABASE ${quote(name)} IS 'held'`)
+        }
         const result = await freshRecovery(
-          { ...creator.input, timeoutMs: mode === "deadline" ? 1500 : 10000 },
+          { ...creator.input, timeoutMs },
           async (run) => {
-            const limit = Date.now() + 5000
+            const limit = Date.now() + 30_000
             while (Date.now() < limit) {
-              const rows = await admin.query<{ query: string }[]>(
-                "SELECT query FROM pg_stat_activity WHERE usename = $1 AND datname = $2 AND state = 'active' AND query LIKE 'DROP DATABASE %'",
+              const rows = await admin.query<{ pid: number }[]>(
+                "SELECT pid FROM pg_stat_activity WHERE usename = $1 AND datname = $2 AND state = 'active' AND query LIKE 'DROP DATABASE %'",
                 [recoveryRole, fixtureBase],
               )
               if (rows.length) {
+                dropping = { pid: rows[0].pid, since: Date.now() }
                 if (mode === "cancellation") run.child.send("abort")
                 return
               }
@@ -748,18 +773,23 @@ integration("owned PostgreSQL public boundary", () => {
             outcome: "unknown",
           },
         })
-        expect(Date.now() - started).toBeLessThan(7000)
+        expect(Date.now() - dropping!.since).toBeLessThan(
+          (mode === "deadline" ? timeoutMs : 0) + 7000,
+        )
         expect(await peer.query("SELECT id FROM sentinel")).toEqual([{ id: 7 }])
       } finally {
+        if (holder.isTransactionActive) await holder.rollbackTransaction()
+        await holder.release()
         await peer.destroy()
       }
+      // The server keeps running a DROP whose client left, and holds its lifecycle lock until then.
+      await backendGone(dropping!.pid)
       const retry = await freshRecovery(creator.input)
       expect(["removed", "already-absent"]).toContain(retry.result?.status)
       expect(retry.failure).toBeUndefined()
       await absent(name)
       externalDatabases.delete(name)
     },
-    30000,
   )
 
   const lifecycleScenarios = JSON.parse(
@@ -791,7 +821,6 @@ integration("owned PostgreSQL public boundary", () => {
         }
       }
     },
-    30000,
   )
 
   it("refuses unsafe use after native lease loss and reacquires for cleanup retry", async () => {
@@ -847,7 +876,7 @@ integration("owned PostgreSQL public boundary", () => {
         await creator.exit
       }
     }
-  }, 30000)
+  })
 
   const nativeTlsScenarios = JSON.parse(
     readFileSync(join(__dirname, "fixtures/native-tls-scenarios.json"), "utf8"),
@@ -891,7 +920,6 @@ integration("owned PostgreSQL public boundary", () => {
         await proxy.close()
       }
     },
-    60000,
   )
 
   const nativeFaultScenarios = JSON.parse(
@@ -924,7 +952,6 @@ integration("owned PostgreSQL public boundary", () => {
       })
       externalDatabases.delete(creator.input.database.databaseName)
     },
-    30000,
   )
 
   it("retains native teardown retry state after DROP and an injected lease-close failure", async () => {
@@ -948,7 +975,7 @@ integration("owned PostgreSQL public boundary", () => {
         await creator.exit
       }
     }
-  }, 30000)
+  })
 
   const recoveryScenarios = JSON.parse(
     readFileSync(join(__dirname, "fixtures/recovery-scenarios.json"), "utf8"),
@@ -1053,7 +1080,6 @@ integration("owned PostgreSQL public boundary", () => {
         })
       externalDatabases.delete(name)
     },
-    30000,
   )
 
   async function waitForFile(
@@ -1232,7 +1258,7 @@ integration("owned PostgreSQL public boundary", () => {
     } finally {
       await writeFile(join(run.directory, "release"), "release")
     }
-  }, 120000)
+  })
 
   it.each([
     "test-fail",
@@ -1242,12 +1268,8 @@ integration("owned PostgreSQL public boundary", () => {
     "oid-fail",
     "admin-destroy-fail",
     "factory-destroy-fail",
-  ] as const)(
-    "exits naturally and cleans both owners for %s",
-    async (mode) => {
-      const run = await childRun(mode)
-      await verifyChild(run, 1)
-    },
-    120000,
-  )
+  ] as const)("exits naturally and cleans both owners for %s", async (mode) => {
+    const run = await childRun(mode)
+    await verifyChild(run, 1)
+  })
 })
