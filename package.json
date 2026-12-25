@@ -367,11 +367,12 @@
     ]
   },
   "lint-staged": {
-    "*": [
+    "*.{js,ts}": [
+      "oxlint --fix --no-error-on-unmatched-pattern",
       "oxfmt --no-error-on-unmatched-pattern"
     ],
-    "*.{js,ts}": [
-      "oxlint --fix --no-error-on-unmatched-pattern"
+    "!(*.{js,ts})": [
+      "oxfmt --no-error-on-unmatched-pattern"
     ]
   },
   "files": [

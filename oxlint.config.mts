@@ -22,6 +22,16 @@ export default defineConfig(
           selector: "Literal[raw=/^0[0-9]/]",
           message: "Octal literals are not allowed.",
         },
+        {
+          selector: String.raw`Literal[raw=/^["'](?:[^\\]|\\[^0-7]|\\0(?![0-9]))*\\(?:[1-7]|0[0-9])/]`,
+          message: "Octal escape sequences are not allowed.",
+        },
+        // `no-unused-vars` skips these two, in Oxlint only.
+        {
+          selector:
+            ":matches(TSDeclareFunction, ClassDeclaration)[declare=true]",
+          message: "Import the real function or class, or declare its type.",
+        },
       ],
       // Role metadata can hold a non-array at runtime: the length check keeps it a 403.
       "unicorn/no-useless-length-check": "off",
