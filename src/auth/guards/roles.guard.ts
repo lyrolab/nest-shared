@@ -24,7 +24,8 @@ export class RolesGuard implements CanActivate {
       .switchToHttp()
       .getRequest<Request & { user?: AuthUser }>()
     const granted = user?.roles ?? []
-    if (required.some((role) => granted.includes(role))) return true
+    if (required.length > 0 && required.some((role) => granted.includes(role)))
+      return true
 
     throw new ForbiddenException()
   }

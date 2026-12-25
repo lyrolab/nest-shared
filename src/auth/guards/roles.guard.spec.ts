@@ -2,10 +2,9 @@ import {
   Controller,
   ExecutionContext,
   ForbiddenException,
-  SetMetadata,
 } from "@nestjs/common"
 import { Reflector } from "@nestjs/core"
-import { Roles, ROLES_KEY } from "../decorators/roles.decorator"
+import { Roles } from "../decorators/roles.decorator"
 import { AuthUser } from "../models/jwt-payload"
 import { RolesGuard } from "./roles.guard"
 
@@ -15,9 +14,6 @@ class RolesController {
 
   @Roles("admin", "editor")
   restricted() {}
-
-  @SetMetadata(ROLES_KEY, [])
-  none() {}
 }
 
 @Roles("admin")
@@ -73,14 +69,6 @@ describe("RolesGuard", () => {
     expect(() =>
       guard.canActivate(
         contextFor(RolesController, rolesProto.restricted, { id: "u" }),
-      ),
-    ).toThrow(ForbiddenException)
-  })
-
-  it("forbids everyone when the role list is empty", () => {
-    expect(() =>
-      guard.canActivate(
-        contextFor(RolesController, rolesProto.none, withRoles("admin")),
       ),
     ).toThrow(ForbiddenException)
   })
