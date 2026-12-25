@@ -7,6 +7,10 @@ const {
   TestDatabaseRecoveryError,
 } = require("@lyrolab/nest-shared/database")
 
+const {
+  TestDatabaseSession,
+} = require("../../../dist/database/helpers/test-database-session")
+
 const config = new ConfigService()
 const databaseUrl = config.get("DATABASE_URL")
 const base = databaseUrl
@@ -28,8 +32,11 @@ async function recover(input) {
   childProcess.spawn = (executable, args, options) =>
     spawn(executable, [__filename, "--engine", fault ?? "none"], options)
   const controller = new AbortController()
+  let stopping = performance.now() + (input.timeoutMs ?? 30_000)
   process.on("message", (message) => {
-    if (message === "abort") controller.abort()
+    if (message !== "abort") return
+    stopping = performance.now()
+    controller.abort()
   })
   try {
     const result = await recoverTestDatabase({
@@ -46,6 +53,7 @@ async function recover(input) {
         phase: error.phase,
         outcome: error.outcome,
         failures: error.failures,
+        stopMs: performance.now() - stopping,
       },
     })
   } finally {
@@ -105,6 +113,14 @@ Client.prototype.end = function (...args) {
     })
   }
   return result
+}
+// The barrier must outlast a whole recovery, which the 5 s lease close budget may not.
+const originalClose = TestDatabaseSession.prototype.close
+TestDatabaseSession.prototype.close = function (timeoutMs) {
+  return originalClose.call(
+    this,
+    armed === "lease-close" ? 600_000 : timeoutMs,
+  )
 }
 const originalSynchronize = DataSource.prototype.synchronize
 DataSource.prototype.synchronize = async function (...args) {

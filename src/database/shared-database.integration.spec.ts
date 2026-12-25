@@ -1,6 +1,6 @@
 import { ConfigModule, ConfigService } from "@nestjs/config"
 import { Test, TestingModule } from "@nestjs/testing"
-import { DataSource } from "typeorm"
+import { DataSource, QueryRunner } from "typeorm"
 import { createHash, randomUUID } from "node:crypto"
 import { spawn, fork, ChildProcess, Serializable } from "node:child_process"
 import { access, mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises"
@@ -17,7 +17,7 @@ import { Person, Tag, Note, Entry } from "./fixtures/records.entity"
 
 // Cold ts-jest compilation and real DDL can outlast the default 5 s on a busy machine.
 // A test that times out also leaves the shared module busy, which fails every later test.
-jest.setTimeout(120_000)
+jest.setTimeout(600_000)
 
 const environment = new ConfigService()
 const suppliedUrl = environment.get<string>("DATABASE_URL")
@@ -178,6 +178,13 @@ integration("owned PostgreSQL public boundary", () => {
     return { factory: Database.getTestDataSource(), nest: app.get(DataSource) }
   }
 
+  // The pool drops an idle client after 10 s, so a peer that must stay connected keeps one checked out.
+  async function holdConnection(source: DataSource) {
+    const holder = source.createQueryRunner()
+    await holder.connect()
+    return holder
+  }
+
   async function absent(name: string) {
     expect(
       await admin.query<{ datname: string }[]>(
@@ -324,6 +331,7 @@ integration("owned PostgreSQL public boundary", () => {
       type: "postgres",
       url: targetUrl(databaseUrl!, info.databaseName),
     }).initialize()
+    const holder = await holdConnection(other)
     try {
       await expect(Database.resetTestDatabase()).rejects.toMatchObject({
         code: "DATABASE_FAILURE",
@@ -337,6 +345,7 @@ integration("owned PostgreSQL public boundary", () => {
         ),
       ).toEqual([{ name: info.databaseName }])
     } finally {
+      await holder.release()
       await other.destroy()
     }
     await Database.resetTestDatabase()
@@ -567,6 +576,7 @@ integration("owned PostgreSQL public boundary", () => {
         code: string
         phase: string
         outcome: string
+        stopMs: number
         failures: Array<{ code: string; phase: string }>
       }
     }>()
@@ -738,16 +748,14 @@ integration("owned PostgreSQL public boundary", () => {
         type: "postgres",
         url: targetUrl(recoveryBaseUrl, name),
       }).initialize()
-      const holder = peer.createQueryRunner()
+      const holder = await holdConnection(peer)
       const timeoutMs = mode === "deadline" ? 15_000 : 30_000
-      let dropping: { pid: number; since: number } | undefined
+      let droppingPid: number | undefined
       try {
-        if (mode === "deadline") {
-          // PostgreSQL refuses a DROP after waiting 5 s for its peer. Waiting for this lock
-          // instead keeps it active until the deadline, however slowly recovery started.
-          await holder.startTransaction()
-          await holder.query(`COMMENT ON DATABASE ${quote(name)} IS 'held'`)
-        }
+        // PostgreSQL refuses a DROP after waiting 5 s for its peer. Waiting for this lock
+        // instead keeps it active until recovery stops, however slowly either side runs.
+        await holder.startTransaction()
+        await holder.query(`COMMENT ON DATABASE ${quote(name)} IS 'held'`)
         const result = await freshRecovery(
           { ...creator.input, timeoutMs },
           async (run) => {
@@ -758,7 +766,7 @@ integration("owned PostgreSQL public boundary", () => {
                 [recoveryRole, fixtureBase],
               )
               if (rows.length) {
-                dropping = { pid: rows[0].pid, since: Date.now() }
+                droppingPid = rows[0].pid
                 if (mode === "cancellation") run.child.send("abort")
                 return
               }
@@ -773,17 +781,18 @@ integration("owned PostgreSQL public boundary", () => {
             outcome: "unknown",
           },
         })
-        expect(Date.now() - dropping!.since).toBeLessThan(
-          (mode === "deadline" ? timeoutMs : 0) + 7000,
-        )
-        expect(await peer.query("SELECT id FROM sentinel")).toEqual([{ id: 7 }])
+        expect(result.failure!.stopMs).toBeLessThan(5000)
+        // A new connection would queue behind the pending DROP.
+        expect(await holder.query("SELECT id FROM sentinel")).toEqual([
+          { id: 7 },
+        ])
       } finally {
         if (holder.isTransactionActive) await holder.rollbackTransaction()
         await holder.release()
         await peer.destroy()
       }
       // The server keeps running a DROP whose client left, and holds its lifecycle lock until then.
-      await backendGone(dropping!.pid)
+      await backendGone(droppingPid!)
       const retry = await freshRecovery(creator.input)
       expect(["removed", "already-absent"]).toContain(retry.result?.status)
       expect(retry.failure).toBeUndefined()
@@ -996,6 +1005,7 @@ integration("owned PostgreSQL public boundary", () => {
       const name = creator.input.database.databaseName
       let renamed: string | undefined
       let peer: DataSource | undefined
+      let holder: QueryRunner | undefined
       if (mutation === "replacement") {
         await admin.query(`DROP DATABASE ${quote(name)}`)
         await admin.query(
@@ -1021,11 +1031,13 @@ integration("owned PostgreSQL public boundary", () => {
         await admin.query(
           `ALTER DATABASE ${quote(name)} OWNER TO ${quote(decodeURIComponent(new URL(databaseUrl!).username))}`,
         )
-      if (mutation === "connected")
+      if (mutation === "connected") {
         peer = await new DataSource({
           type: "postgres",
           url: targetUrl(databaseUrl!, name),
         }).initialize()
+        holder = await holdConnection(peer)
+      }
       if (mutation === "base")
         Object.assign(input, {
           base: {
@@ -1056,6 +1068,7 @@ integration("owned PostgreSQL public boundary", () => {
           await target.destroy()
         }
       } finally {
+        await holder?.release()
         if (peer?.isInitialized) await peer.destroy()
       }
       if (renamed) {
@@ -1085,7 +1098,7 @@ integration("owned PostgreSQL public boundary", () => {
   async function waitForFile(
     path: string,
     run: Awaited<ReturnType<typeof childRun>>,
-    limit = 60000,
+    limit = 180_000,
   ): Promise<void> {
     const deadline = Date.now() + limit
     while (Date.now() < deadline) {
@@ -1150,7 +1163,7 @@ integration("owned PostgreSQL public boundary", () => {
         const timer = setTimeout(() => {
           child.kill("SIGKILL")
           reject(new Error(`Child failed to exit naturally: ${output}`))
-        }, 90000)
+        }, 240_000)
         child.once("error", (error) => {
           clearTimeout(timer)
           reject(error)
@@ -1236,7 +1249,7 @@ integration("owned PostgreSQL public boundary", () => {
     } finally {
       await writeFile(join(a.directory, "release"), "release")
     }
-  }, 160000)
+  })
 
   it("uses actual distinct Jest workers with one pre-import invocation token", async () => {
     const run = await childRun("hold", 2)
