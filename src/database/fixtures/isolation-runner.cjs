@@ -167,6 +167,8 @@ function acquisitionFixture() {
 }
 
 function childFixture() {
+  if (scenario.code === "DEADLINE_EXCEEDED" && (scenario.acquisition || scenario.tls))
+    require("./supervise-deadline.cjs")()
   if (scenario.acquisition) return acquisitionFixture()
   if (scenario.tls || scenario.emptyPassword)
     return require("../../../dist/database/internal/test-database-recovery-child.js")

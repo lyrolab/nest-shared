@@ -210,6 +210,7 @@ function fail() {
 
 if (process.argv[2] === "--engine") {
   fault = process.argv[3] === "none" ? undefined : process.argv[3]
+  if (fault === "deadline") require("./supervise-deadline.cjs")()
   require("../../../dist/database/internal/test-database-recovery-child.js")
 } else if (process.argv[2] === "creator") void create().catch(fail)
 else process.once("message", (input) => void recover(input).catch(fail))

@@ -757,7 +757,10 @@ integration("owned PostgreSQL public boundary", () => {
         await holder.startTransaction()
         await holder.query(`COMMENT ON DATABASE ${quote(name)} IS 'held'`)
         const result = await freshRecovery(
-          { ...creator.input, timeoutMs },
+          {
+            options: { ...creator.input, timeoutMs },
+            ...(mode === "deadline" ? { fault: "deadline" } : {}),
+          },
           async (run) => {
             const limit = Date.now() + 30_000
             while (Date.now() < limit) {
