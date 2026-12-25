@@ -96,8 +96,7 @@ export type QueueModuleFactoryOptions = Omit<
 >
 
 export interface QueueModuleAsyncOptions
-  extends Pick<ModuleMetadata, "imports">,
-    QueueModuleStaticOptions {
+  extends Pick<ModuleMetadata, "imports">, QueueModuleStaticOptions {
   useFactory?: (
     ...args: any[]
   ) => Promise<QueueModuleFactoryOptions> | QueueModuleFactoryOptions

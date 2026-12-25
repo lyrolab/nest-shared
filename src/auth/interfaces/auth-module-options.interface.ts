@@ -48,8 +48,10 @@ export function isDynamicAuthOptions(
   return typeof (options as DynamicAuthOptions).resolveIssuer === "function"
 }
 
-export interface AuthModuleAsyncOptions
-  extends Pick<ModuleMetadata, "imports"> {
+export interface AuthModuleAsyncOptions extends Pick<
+  ModuleMetadata,
+  "imports"
+> {
   useFactory?: (
     ...args: any[]
   ) => Promise<AuthModuleOptions> | AuthModuleOptions

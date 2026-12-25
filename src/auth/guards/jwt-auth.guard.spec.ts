@@ -27,7 +27,7 @@ describe("JwtAuthGuard", () => {
     guard = new JwtAuthGuard(reflector as unknown as Reflector)
     superSpy = jest
       .spyOn(basePrototype, "canActivate")
-      .mockReturnValue(SUPER_SENTINEL as never)
+      .mockReturnValue(SUPER_SENTINEL)
   })
 
   afterEach(() => {

@@ -29,9 +29,8 @@ export class SharedStorageModule {
           // Loaded on demand so that apps using only forTest() never need the
           // optional @aws-sdk/client-s3 peer dependency.
           useFactory: async (storageOptions: StorageOptions) => {
-            const { S3StorageService } = await import(
-              "./services/s3-storage.service"
-            )
+            const { S3StorageService } =
+              await import("./services/s3-storage.service")
             return new S3StorageService(storageOptions)
           },
         },

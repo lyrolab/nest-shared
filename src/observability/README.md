@@ -67,9 +67,7 @@ import { BeforeApplicationShutdown, Injectable } from "@nestjs/common"
 import { telemetry } from "./tracer"
 
 @Injectable()
-export class ObservabilityLifecycleService
-  implements BeforeApplicationShutdown
-{
+export class ObservabilityLifecycleService implements BeforeApplicationShutdown {
   beforeApplicationShutdown() {
     return telemetry.shutdown()
   }
