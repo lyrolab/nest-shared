@@ -9,6 +9,7 @@ A dynamic NestJS module that configures Passport with a JWT strategy backed by J
 - Validates Bearer tokens against a JWKS URI, pinned to `RS256`
 - Supports a single static issuer, or **multiple issuers resolved from the token's `iss` at request time**
 - Verifies the token `issuer` and (when configured) `audience` claims
+- Answers `503`, not `401`, when a token can't be checked because the issuer's signing keys can't be read
 - Provides `@Public()` to bypass auth on specific routes
 - Provides `@CurrentUser()` to extract authenticated user info
 - Reads Keycloak realm and client roles into `AuthUser.roles`, enforced with `@Roles()` and `RolesGuard`
@@ -64,7 +65,7 @@ For multi-tenant setups where each tenant has its own IdP, provide a `resolveIss
 function instead of a static `jwksUri` / `issuer`. It maps a token's `iss` to that
 issuer's JWKS (and optional `audience`); returning `null` marks the issuer untrusted
 and rejects the token. One strategy instance validates tokens from any number of
-issuers, and per-issuer JWKS clients are cached internally.
+issuers, and the signing keys are cached per `jwksUri`.
 
 ```typescript
 import { SharedAuthModule } from "@lyrolab/nest-shared/auth"
@@ -282,6 +283,50 @@ export class AuthModule {}
   under an `(issuer, subject)` key. Cached values go through the cache store's
   serialization, so with Redis they come back as plain objects, not entity instances.
 
+### 9. When the Signing Keys Can't Be Read
+
+A refused token gets a `401`. When the strategy can't tell, because the issuer's JWKS
+can't be read, the answer is a `503`. The token is never accepted unchecked:
+
+```json
+{
+  "statusCode": 503,
+  "code": "auth.signing_keys_unavailable",
+  "message": "This sign-in can't be checked right now. Try again in a moment."
+}
+```
+
+`SIGNING_KEYS_UNAVAILABLE` holds the code. A client keeps its session on this answer
+and tries again: a new sign-in doesn't help. In `AuthGuard(["jwt", "other"])`, the
+`503` ends the chain. A token with another algorithm, or in static mode another
+issuer, still goes to the next strategy.
+
+Worth knowing:
+
+- While the keys can't be read, a token that names no known key gets a `503` even when
+  it has expired. In static mode, so does one with another audience.
+- A guard that lets anonymous callers through by overriding `handleRequest` receives
+  the `503` as `err`. Rethrowing `err` answers `503` instead of anonymous access.
+- A `resolveIssuer` that throws refuses the token with a `401`.
+- A `jwksUri` that `resolveIssuer` changes applies to the next token.
+
+The keys are kept in memory, one set per `jwksUri`:
+
+| Situation                                          | Behaviour                                                                                               |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| The list was read less than 10 minutes ago         | Known keys are used without a request                                                                   |
+| The list is older, or a token names a key it lacks | One request, shared by every token that needs it, then a 5-second pause                                 |
+| A token names an unknown key during that request   | `401` for the token that caused the request, `503` for the others: their key may be newer than the list |
+| A token names an unknown key during the pause      | `503`. A new key works after the pause at the latest                                                    |
+| A key is removed from the list                     | Its tokens get `401` after 10 minutes at most, even if the key was never used                           |
+| The list can't be read                             | Known keys count for up to 1 hour after the last successful read, removed ones included, then `503`     |
+| The provider answers without any signing key       | Known keys stop counting: `503`                                                                         |
+
+A list can't be read when there is no complete answer within 5 seconds, or the answer
+is an error status, a redirect, not a key list, larger than 256 KB or longer than 100
+keys.
+The reason is logged as a warning. Up to 500 key sets are kept, the last used ones.
+
 ## Configuration
 
 Options take one of two shapes. Both accept an optional `algorithms` allowlist
@@ -349,6 +394,7 @@ Options take one of two shapes. Both accept an optional `algorithms` allowlist
 | `ResolvedIssuer`                       | interface       | `{ jwksUri; audience?; trustRoles?; clientId? }`                                                                                              |
 | `isDynamicAuthOptions`                 | function        | Type guard distinguishing the two option shapes                                                                                               |
 | `AUTH_MODULE_OPTIONS`                  | token           | Injection token for auth options                                                                                                              |
+| `SIGNING_KEYS_UNAVAILABLE`             | constant        | `code` of the `503` answered when the signing keys can't be read                                                                              |
 
 ## Related Modules
 

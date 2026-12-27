@@ -1,15 +1,21 @@
-import { Inject, Injectable } from "@nestjs/common"
+import { Inject, Injectable, ServiceUnavailableException } from "@nestjs/common"
 import { PassportStrategy } from "@nestjs/passport"
 import { Request } from "express"
-import { Algorithm, decode, JwtPayload as SignedJwtPayload } from "jsonwebtoken"
-import { JwksClient, passportJwtSecret, SigningKey } from "jwks-rsa"
+import {
+  Algorithm,
+  decode,
+  JwtHeader,
+  JwtPayload as SignedJwtPayload,
+} from "jsonwebtoken"
 import { ExtractJwt, SecretOrKeyProvider, Strategy } from "passport-jwt"
 import { AUTH_MODULE_OPTIONS } from "../auth.constants"
+import { JwksSigningKeys } from "../helpers/jwks-signing-keys"
 import {
   AuthModuleOptions,
   DynamicAuthOptions,
   isDynamicAuthOptions,
   ResolvedIssuer,
+  StaticAuthOptions,
 } from "../interfaces/auth-module-options.interface"
 import { AuthUser, JwtPayload } from "../models/jwt-payload"
 
@@ -37,6 +43,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         passReqToCallback: true,
         secretOrKeyProvider: JwtStrategy.dynamicSecretOrKeyProvider(
           options,
+          algorithms,
           resolved,
         ),
       })
@@ -52,15 +59,25 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         passReqToCallback: true,
         issuer: options.issuer,
         audience: options.audience,
-        secretOrKeyProvider: passportJwtSecret({
-          cache: true,
-          rateLimit: true,
-          jwksRequestsPerMinute: 5,
-          jwksUri: options.jwksUri,
-        }),
+        secretOrKeyProvider: JwtStrategy.staticSecretOrKeyProvider(
+          options,
+          algorithms,
+        ),
       })
       this.roleSource = () => ({ clientId: options.clientId })
     }
+  }
+
+  // passport-jwt reports every key lookup error as a refused token (401). A token
+  // that can't be checked goes out as an error instead, which keeps its 503.
+  // Passport calls this on a copy of the strategy made for the request.
+  authenticate(request: Request, options?: object): void {
+    const refuse = this.fail.bind(this) as (reason?: unknown) => void
+    this.fail = (reason?: unknown) =>
+      reason instanceof ServiceUnavailableException
+        ? this.error(reason)
+        : refuse(reason)
+    super.authenticate(request, options)
   }
 
   validate(request: Request, payload: JwtPayload): AuthUser {
@@ -79,34 +96,57 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
   }
 
   /**
+   * Refuses, before reading the keys, a token that no key makes good: it may belong
+   * to the next strategy of an `AuthGuard(["jwt", ...])`, which a 503 would skip.
+   */
+  private static staticSecretOrKeyProvider(
+    { jwksUri, issuer }: StaticAuthOptions,
+    algorithms: Algorithm[],
+  ): SecretOrKeyProvider {
+    if (!jwksUri) throw new Error("SharedAuthModule: jwksUri is required")
+    const keys = new JwksSigningKeys()
+
+    return (_request: Request, rawJwt: string, done) => {
+      const token = readUnverified(rawJwt)
+      if (!token || !isAllowed(token.header, algorithms)) {
+        return done(new Error("malformed token or algorithm not allowed"))
+      }
+      if (issuer && ![issuer].flat().includes(token.payload.iss as string)) {
+        return done(new Error("issuer mismatch"))
+      }
+      keys
+        .find(jwksUri, token.header.kid)
+        .then((key) => provideKey(key, done))
+        .catch(done)
+    }
+  }
+
+  /**
    * Resolves the signing key for a token by routing on its `iss`. The token is
    * decoded unverified only to read routing claims (`iss`, `kid`) and to reject on a
    * mismatched audience — never to accept it. Acceptance is still gated by verifying
    * the signature against the resolved issuer's JWKS, so a forged `iss`/`aud` buys
    * nothing.
    *
-   * Every failure path calls `done(error)`, which passport-jwt surfaces as an auth
-   * failure (401), not an error (500), and the issuer-internal reason never reaches
-   * the client.
+   * Every failure path calls `done(error)`, which surfaces as an auth failure (401),
+   * not an error (500), and the issuer-internal reason never reaches the client. The
+   * one exception is a signing key that can't be read: it surfaces as a 503.
    */
   private static dynamicSecretOrKeyProvider(
     options: DynamicAuthOptions,
+    algorithms: Algorithm[],
     resolved: WeakMap<Request, ResolvedIssuer>,
   ): SecretOrKeyProvider {
-    // One cached JwksClient per issuer, mirroring passportJwtSecret's posture. The
-    // strategy is a singleton, so this Map lives for the process and refreshes keys
-    // on `kid` rotation.
-    const clients = new Map<string, JwksClient>()
+    const keys = new JwksSigningKeys()
 
     return (request: Request, rawJwt: string, done) => {
-      const decoded = decode(rawJwt, { complete: true })
-      const payload = decoded?.payload
-      if (!decoded || typeof payload !== "object") {
-        return done(new Error("malformed token"))
+      const token = readUnverified(rawJwt)
+      if (!token || !isAllowed(token.header, algorithms)) {
+        return done(new Error("malformed token or algorithm not allowed"))
       }
 
-      const iss = payload.iss
-      const kid = decoded.header.kid
+      const iss = token.payload.iss
+      const kid = token.header.kid
       if (typeof iss !== "string" || iss.length === 0) {
         return done(new Error("missing iss"))
       }
@@ -116,33 +156,52 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
           if (!config) {
             return done(new Error("untrusted issuer"))
           }
-          if (!audienceMatches(config.audience, payload)) {
+          if (!audienceMatches(config.audience, token.payload)) {
             return done(new Error("audience mismatch"))
           }
           resolved.set(request, config)
 
-          let client = clients.get(iss)
-          if (!client) {
-            client = new JwksClient({
-              jwksUri: config.jwksUri,
-              cache: true,
-              rateLimit: true,
-            })
-            clients.set(iss, client)
-          }
-
-          client.getSigningKey(kid, (error: Error | null, key?: SigningKey) => {
-            if (error || !key) {
-              return done(error ?? new Error("signing key not found"))
-            }
-            done(null, key.getPublicKey())
-          })
+          return keys
+            .find(config.jwksUri, kid)
+            .then((key) => provideKey(key, done), done)
         })
-        // Fail closed: a resolver throw or a slow/down JWKS endpoint rejects the
-        // token instead of wedging the request.
+        // Fail closed: a resolver throw rejects the token instead of wedging the
+        // request.
         .catch(() => done(new Error("issuer resolution failed")))
     }
   }
+}
+
+/** Null unless the payload is a JSON object. */
+function readUnverified(
+  rawJwt: string,
+): { header: JwtHeader; payload: SignedJwtPayload } | null {
+  try {
+    const decoded = decode(rawJwt, { complete: true })
+    const payload: unknown = decoded?.payload
+    if (!decoded || !isClaims(payload)) return null
+    return { header: decoded.header, payload }
+  } catch {
+    return null
+  }
+}
+
+function isClaims(payload: unknown): payload is SignedJwtPayload {
+  return (
+    typeof payload === "object" && payload !== null && !Array.isArray(payload)
+  )
+}
+
+function isAllowed({ alg }: JwtHeader, algorithms: Algorithm[]): boolean {
+  return algorithms.includes(alg as Algorithm)
+}
+
+function provideKey(
+  key: string | null,
+  done: Parameters<SecretOrKeyProvider>[2],
+): void {
+  if (key === null) return done(new Error("signing key not found"))
+  done(null, key)
 }
 
 interface RoleSource {
