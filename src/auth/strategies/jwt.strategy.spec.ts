@@ -67,6 +67,15 @@ const sign = (
     },
   )
 
+const signPayload = (idp: Idp, payload: string): string => {
+  const header = { alg: "RS256", kid: idp.kid, typ: "JWT" }
+  const input = [JSON.stringify(header), payload]
+    .map((part) => Buffer.from(part).toString("base64url"))
+    .join(".")
+  const signature = crypto.sign("sha256", Buffer.from(input), idp.privateKey)
+  return `${input}.${signature.toString("base64url")}`
+}
+
 type Outcome =
   | { result: "success"; user: unknown }
   | { result: "fail"; info: unknown }
@@ -123,7 +132,8 @@ describe("JwtStrategy", () => {
     let strategy: JwtStrategy
     let resolveCalls: number
 
-    beforeAll(() => {
+    beforeEach(() => {
+      resolveCalls = 0
       const registry: Record<string, { jwksUri: string }> = {
         [ISS_A]: { jwksUri: jwksA.jwksUri },
         [ISS_B]: { jwksUri: jwksB.jwksUri },
@@ -135,10 +145,6 @@ describe("JwtStrategy", () => {
         },
       }
       strategy = new JwtStrategy(options)
-    })
-
-    beforeEach(() => {
-      resolveCalls = 0
     })
 
     it("accepts a valid token from issuer A", async () => {
@@ -268,7 +274,7 @@ describe("JwtStrategy", () => {
   describe("static single-issuer mode (back-compat)", () => {
     let strategy: JwtStrategy
 
-    beforeAll(() => {
+    beforeEach(() => {
       const options: StaticAuthOptions = {
         jwksUri: jwksA.jwksUri,
         issuer: ISS_A,
@@ -300,9 +306,84 @@ describe("JwtStrategy", () => {
         issuer: ISS_A,
         expiresIn: "5m",
       })
-      const outcome = await authenticate(strategy, forged)
-      expect(outcome.result).toBe("fail")
+      const allowingHmac = new JwtStrategy({
+        jwksUri: jwksA.jwksUri,
+        issuer: ISS_A,
+        algorithms: ["RS256", "HS256"],
+      })
+      const outcomes = [
+        await authenticate(strategy, forged),
+        await authenticate(allowingHmac, forged),
+      ]
+      expect(outcomes.map(({ result }) => result)).toEqual(["fail", "fail"])
     })
+
+    it("accepts any issuer of a list, and rejects the others", async () => {
+      const listed = new JwtStrategy({
+        jwksUri: jwksA.jwksUri,
+        issuer: [ISS_B, ISS_A] as unknown as string,
+      })
+      const outcomes = [
+        await authenticate(listed, sign(idpA, ISS_A)),
+        await authenticate(listed, sign(idpA, ISS_B)),
+        await authenticate(listed, sign(idpA, ISS_UNKNOWN)),
+      ]
+      expect(outcomes.map(({ result }) => result)).toEqual([
+        "success",
+        "success",
+        "fail",
+      ])
+    })
+
+    it("refuses to start without a jwksUri", () => {
+      expect(() => new JwtStrategy({ jwksUri: "", issuer: ISS_A })).toThrow(
+        "jwksUri is required",
+      )
+    })
+  })
+
+  it("refuses a token without a signature", async () => {
+    const { jwksUri } = jwksA
+    const signed = sign(idpA, ISS_A, {}, { keyid: "unknown" })
+    const token = signed.slice(0, signed.lastIndexOf(".") + 1)
+    const outcomes = [
+      await authenticate(new JwtStrategy({ jwksUri, issuer: ISS_A }), token),
+      await authenticate(
+        new JwtStrategy({ resolveIssuer: () => ({ jwksUri }) }),
+        token,
+      ),
+    ]
+    const refused = {
+      result: "fail",
+      info: new Error("signing key not found"),
+    }
+    expect(outcomes).toEqual([refused, refused])
+  })
+
+  describe("a signed payload that is not a JSON object", () => {
+    it.each(["null", "[]", "1", '"text"', "text"])(
+      "is rejected in every mode: %s",
+      async (payload) => {
+        const { jwksUri } = jwksA
+        const token = signPayload(idpA, payload)
+        const outcomes = [
+          await authenticate(
+            new JwtStrategy({ jwksUri, issuer: ISS_A }),
+            token,
+          ),
+          await authenticate(new JwtStrategy({ jwksUri, issuer: "" }), token),
+          await authenticate(
+            new JwtStrategy({ resolveIssuer: () => ({ jwksUri }) }),
+            token,
+          ),
+        ]
+        expect(outcomes.map(({ result }) => result)).toEqual([
+          "fail",
+          "fail",
+          "fail",
+        ])
+      },
+    )
   })
 
   describe("claims", () => {
