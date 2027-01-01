@@ -22,7 +22,7 @@ Start telemetry in a file imported first in `main.ts`, so instrumentations patch
 // src/config/observability/tracer.ts
 import { startTelemetry } from "@lyrolab/nest-shared/observability"
 
-export const telemetry = startTelemetry({ serviceName: "timecalendar" })
+export const telemetry = startTelemetry({ serviceName: "my-api" })
 ```
 
 ```typescript
@@ -49,7 +49,7 @@ export const telemetry = startTelemetry({
 import { getNodeAutoInstrumentations } from "@opentelemetry/auto-instrumentations-node"
 
 startTelemetry({
-  serviceName: "timecalendar",
+  serviceName: "my-api",
   instrumentations: [
     getNodeAutoInstrumentations({
       "@opentelemetry/instrumentation-fs": { enabled: false },
