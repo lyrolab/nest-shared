@@ -209,7 +209,7 @@ Pass any implementation of BullMQ's native `Telemetry` interface (e.g. [`bullmq-
 import { BullMQOtel } from "bullmq-otel"
 
 SharedQueueModule.forRoot({
-  telemetry: new BullMQOtel("timecalendar"),
+  telemetry: new BullMQOtel("my-api"),
 })
 ```
 
