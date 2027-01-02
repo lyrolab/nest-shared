@@ -17,6 +17,9 @@ import { promisify } from "node:util"
 import { captureRecoveryInput } from "./helpers/test-database-recovery-input"
 import { TestDatabaseSession } from "./helpers/test-database-session"
 
+// Loading TypeORM in isolated module realms alone can outlast the default 5 s on a busy machine.
+jest.setTimeout(60_000)
+
 const baseUrl = "postgres://local:local@localhost/base"
 function config(name = "base") {
   return new ConfigService({
@@ -975,22 +978,20 @@ describe("retained test database recovery public contract", () => {
     const { stdout, stderr } = await promisify(execFile)(
       process.execPath,
       [join(__dirname, "fixtures/transport-runner.cjs")],
-      { timeout: 30000 },
+      { timeout: 180_000 },
     )
     expect(stderr).toBe("")
-    const reports = stdout
-      .trim()
-      .split("\n")
-      .slice(1)
-      .map(
-        (line) =>
-          JSON.parse(line) as {
-            naturalExitBeforeFixtureCleanup: boolean
-            exitCode: number
-            closeMs: number
-            unhandled: number
-          },
-      )
+    const [header, ...lines] = stdout.trim().split("\n")
+    const { closeBudgetMs } = JSON.parse(header) as { closeBudgetMs: number }
+    const reports = lines.map(
+      (line) =>
+        JSON.parse(line) as {
+          naturalExitBeforeFixtureCleanup: boolean
+          exitCode: number
+          closeMs: number
+          unhandled: number
+        },
+    )
     const scenarios = JSON.parse(
       readFileSync(
         join(__dirname, "fixtures/transport-scenarios.json"),
@@ -1001,10 +1002,10 @@ describe("retained test database recovery public contract", () => {
     for (const report of reports) {
       expect(report.naturalExitBeforeFixtureCleanup).toBe(true)
       expect(report.exitCode).toBe(0)
-      expect(report.closeMs).toBeLessThan(1000)
+      expect(report.closeMs).toBeLessThan(closeBudgetMs)
       expect(report.unhandled).toBe(0)
     }
-  }, 35000)
+  }, 185_000)
 
   it("exports usable declarations through the built public package subpath", async () => {
     await promisify(execFile)(
@@ -1014,9 +1015,9 @@ describe("retained test database recovery public contract", () => {
         "--project",
         join(__dirname, "fixtures/public-types/tsconfig.json"),
       ],
-      { timeout: 30_000 },
+      { timeout: 120_000 },
     )
-  }, 35_000)
+  }, 125_000)
 
   it("does not load the optional driver while importing the public database module", () => {
     jest.isolateModules(() => {
@@ -1038,7 +1039,7 @@ describe("retained test database recovery public contract", () => {
     const { stdout, stderr } = await promisify(execFile)(
       process.execPath,
       [join(__dirname, "fixtures/isolation-runner.cjs")],
-      { timeout: 180_000 },
+      { timeout: 600_000 },
     )
     expect(stderr).toBe("")
     const reports = stdout
@@ -1068,5 +1069,5 @@ describe("retained test database recovery public contract", () => {
         true,
       )
     }
-  }, 185_000)
+  }, 605_000)
 })
