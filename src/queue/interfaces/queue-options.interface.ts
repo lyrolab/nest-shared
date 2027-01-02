@@ -47,7 +47,9 @@ export interface QueueModuleStaticOptions {
   defaultJobOptions?: DefaultJobOptions
 
   /**
-   * Whether to expose `POST /queue/add`. Defaults to true.
+   * Whether to mount `POST /queue/add`. It exposes adding any job over HTTP and
+   * has no guard of its own, so the application must protect it. Defaults to
+   * false.
    */
   controller?: boolean
 }

@@ -116,7 +116,7 @@ export class SharedQueueModule {
         ),
       ],
       exports: [...config.exports, JobRunnerService],
-      controllers: options.controller === false ? [] : [QueueController],
+      controllers: options.controller === true ? [QueueController] : [],
     }
   }
 
