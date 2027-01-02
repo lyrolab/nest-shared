@@ -3,7 +3,7 @@ import { NestExpressApplication } from "@nestjs/platform-express"
 import { OpenAPIObject } from "@nestjs/swagger"
 import { agent as request } from "supertest"
 import { configureApp, ConfigureAppOptions } from "./configure-app"
-import { TestAppModule } from "./test-app.fixture"
+import { TestAppModule } from "../openapi/test-app.fixture"
 
 describe("configureApp", () => {
   const originalEnv = process.env

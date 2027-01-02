@@ -1,6 +1,6 @@
 # Database
 
-`SharedDatabaseModule` connects Nest applications and test factories to PostgreSQL through TypeORM. Import it from `@lyrolab/nest-shared/database`.
+`SharedDatabaseModule` connects Nest applications and test factories to PostgreSQL through TypeORM. Import it from `@lyrolab/nest-shared/database`, and install its optional peer dependencies: `@nestjs/typeorm`, `typeorm` and `pg`.
 
 ## Production
 
@@ -9,7 +9,25 @@
 export class AppModule {}
 ```
 
-`DATABASE_URL` comes from ConfigService. Production loads `dist/**/*.entity.{ts,js}` and `dist/migrations/**/*.{ts,js}` relative to the application entry path, disables synchronization, and enables Nest's `autoLoadEntities`. `forRoot({ entities, migrations })` accepts explicit paths. Production migrations use the application's normal TypeORM CLI lifecycle; see `createCliDataSource` in this entry point.
+`DATABASE_URL` comes from ConfigService. Production loads `dist/**/*.entity.{ts,js}` and `dist/migrations/**/*.{ts,js}` relative to the application entry path, disables synchronization, and enables Nest's `autoLoadEntities`. `forRoot({ entities, migrations })` accepts what TypeORM accepts: classes, EntitySchema values, paths or a map. Production migrations use the application's normal TypeORM CLI lifecycle; see `createCliDataSource` in this entry point.
+
+## Migration timestamps
+
+TypeORM orders migrations by the timestamp that ends their name, so two migrations with the same one run in an undefined order. `forRoot`, `forTest` and `createCliDataSource` refuse such a selection and name the migrations. A migration found twice, as source and as compiled file, counts once.
+
+A unit test reports it before any deployment, without a database:
+
+```ts
+import { assertUniqueMigrationTimestamps } from "@lyrolab/nest-shared/database"
+
+it("gives each migration its own timestamp", async () => {
+  await assertUniqueMigrationTimestamps([
+    join(__dirname, "migrations/*.{ts,js}"),
+  ])
+})
+```
+
+It takes TypeORM's `migrations` option. TypeORM loads paths with Node's own `require` or `import`, outside the transforms of Vitest: there, pass the classes or the path of the compiled files.
 
 ## Test server and identity
 

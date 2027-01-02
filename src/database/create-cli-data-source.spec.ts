@@ -7,7 +7,7 @@ import {
   OnModuleDestroy,
   OnModuleInit,
 } from "@nestjs/common"
-import { DataSource } from "typeorm"
+import { DataSource, DataSourceOptions } from "typeorm"
 import { createCliDataSource } from "./create-cli-data-source"
 
 const hook = jest.fn()
@@ -42,8 +42,13 @@ class LifecycleProbe
   }
 }
 
-function connectedDataSource(): DataSource {
-  const dataSource = Object.create(DataSource.prototype) as DataSource
+class First1700000000000 {}
+class Second1700000000000 {}
+
+function connectedDataSource(
+  migrations: DataSourceOptions["migrations"] = [],
+): DataSource {
+  const dataSource = new DataSource({ type: "postgres", migrations })
   Object.defineProperty(dataSource, "isInitialized", {
     value: true,
     writable: true,
@@ -92,5 +97,16 @@ describe("createCliDataSource", () => {
     await runWith(dataSource)
 
     expect(dataSource.destroy).not.toHaveBeenCalled()
+  })
+
+  it("fails on migrations that share a timestamp", async () => {
+    const dataSource = connectedDataSource([
+      First1700000000000,
+      Second1700000000000,
+    ])
+
+    await expect(runWith(dataSource)).rejects.toThrow(
+      "First1700000000000, Second1700000000000",
+    )
   })
 })

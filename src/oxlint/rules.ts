@@ -89,8 +89,8 @@ export const recommendedRules: Record<string, "error"> = {
   "typescript/triple-slash-reference": "error",
 }
 
-// The Oxlint equivalents of `typescript-eslint` recommendedTypeChecked, on top of
-// `recommendedRules`. They need `options.typeAware` (oxlint-tsgolint).
+// The Oxlint equivalents of `typescript-eslint` recommendedTypeChecked, plus its strict
+// `no-misused-spread`, on top of `recommendedRules`. They need `options.typeAware` (oxlint-tsgolint).
 export const typeCheckedRules: Record<string, "error"> = {
   "typescript/await-thenable": "error",
   "typescript/no-array-delete": "error",
@@ -100,6 +100,7 @@ export const typeCheckedRules: Record<string, "error"> = {
   "typescript/no-for-in-array": "error",
   "typescript/no-implied-eval": "error",
   "typescript/no-misused-promises": "error",
+  "typescript/no-misused-spread": "error",
   "typescript/no-redundant-type-constituents": "error",
   "typescript/no-unnecessary-type-assertion": "error",
   "typescript/no-unsafe-argument": "error",

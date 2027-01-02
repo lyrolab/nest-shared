@@ -8,7 +8,7 @@ import { parseCorsOrigins } from "./cors-origins"
 import {
   createOpenApiDocument,
   OpenApiDocumentOptions,
-} from "./openapi-document"
+} from "../openapi/openapi-document"
 
 export type SwaggerSetupOptions = OpenApiDocumentOptions & {
   path?: string

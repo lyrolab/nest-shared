@@ -93,6 +93,16 @@
       "import": "./dist/observability/index.js",
       "require": "./dist/observability/index.js"
     },
+    "./openapi": {
+      "types": "./dist/openapi/index.d.ts",
+      "import": "./dist/openapi/index.js",
+      "require": "./dist/openapi/index.js"
+    },
+    "./testing": {
+      "types": "./dist/testing/index.d.ts",
+      "import": "./dist/testing/index.js",
+      "require": "./dist/testing/index.js"
+    },
     "./rate-limit": {
       "types": "./dist/rate-limit/index.d.ts",
       "import": "./dist/rate-limit/index.js",
@@ -154,6 +164,12 @@
       "observability": [
         "dist/observability/index.d.ts"
       ],
+      "openapi": [
+        "dist/openapi/index.d.ts"
+      ],
+      "testing": [
+        "dist/testing/index.d.ts"
+      ],
       "rate-limit": [
         "dist/rate-limit/index.d.ts"
       ],
@@ -173,6 +189,7 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
+    "test:vitest": "vitest run",
     "prepare": "husky && npm run build",
     "lint-staged": "npx lint-staged",
     "release": "semantic-release"
@@ -194,6 +211,7 @@
     "@nestjs/common": "^11.0.0",
     "@nestjs/config": "^4.0.0",
     "@nestjs/core": "^11.0.0",
+    "@nestjs/event-emitter": "^3.0.0",
     "@nestjs/passport": "^11.0.0",
     "@nestjs/platform-express": "^11.0.0",
     "@nestjs/swagger": "^11.0.0",
@@ -219,6 +237,7 @@
     "pg": "^8.23.1",
     "rxjs": "^7.8.1",
     "typeorm": "^0.3.22",
+    "vitest": ">=3.0.0",
     "zod": "^4.1.13"
   },
   "peerDependenciesMeta": {
@@ -228,6 +247,9 @@
     "@ai-sdk/provider": {
       "optional": true
     },
+    "@nestjs/event-emitter": {
+      "optional": true
+    },
     "@nestjs/platform-express": {
       "optional": true
     },
@@ -235,6 +257,9 @@
       "optional": true
     },
     "@nestjs/throttler": {
+      "optional": true
+    },
+    "@nestjs/typeorm": {
       "optional": true
     },
     "@openrouter/ai-sdk-provider": {
@@ -272,6 +297,12 @@
     },
     "pg": {
       "optional": true
+    },
+    "typeorm": {
+      "optional": true
+    },
+    "vitest": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -285,6 +316,7 @@
     "@nestjs/common": "^11.0.1",
     "@nestjs/config": "^4.0.2",
     "@nestjs/core": "^11.0.13",
+    "@nestjs/event-emitter": "^3.1.0",
     "@nestjs/passport": "^11.0.5",
     "@nestjs/platform-express": "^11.0.1",
     "@nestjs/schematics": "^11.0.0",
@@ -339,6 +371,7 @@
     "typeorm": "^0.3.22",
     "typescript": "~5.8.3",
     "typescript-eslint": "^8.20.0",
+    "vitest": "^4.1.12",
     "zod": "^4.3.6"
   },
   "jest": {

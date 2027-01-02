@@ -41,6 +41,15 @@ describe("lyrolabNest", () => {
     expect(config.overrides.at(-1)).toBe(override)
   })
 
+  it("enables the NestJS rules, with AI attribution left to the app", () => {
+    const { rules } = lyrolabNest({ typeChecked: false })
+
+    expect(rules["lyrolab/dto-property-type-annotation"]).toBe("error")
+    expect(rules["lyrolab/each-requires-is-array"]).toBe("error")
+    expect(rules["lyrolab/no-persisted-property-initializer"]).toBe("error")
+    expect(rules["lyrolab/require-ai-attribution"]).toBeUndefined()
+  })
+
   it("points the lyrolab JS plugin at the compiled plugin file", () => {
     expect(lyrolabNest().jsPlugins).toContain(lyrolabPlugin)
     expect(lyrolabPlugin.specifier).toBe(join(__dirname, "plugin.js"))

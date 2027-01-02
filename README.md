@@ -14,24 +14,26 @@ npm install @lyrolab/nest-shared
 
 | Module                                           | Import Path                           | Description                                                                                                              | Key Exports                                                                                   | Requires Config |
 | ------------------------------------------------ | ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------- | :-------------: |
-| [AI](./src/ai/README.md)                         | `@lyrolab/nest-shared/ai`             | OpenRouter AI service with response caching                                                                              | `SharedAiModule`, `AiService`, `AI_MODULE_OPTIONS`                                            |       ✅        |
+| [AI](./src/ai/README.md)                         | `@lyrolab/nest-shared/ai`             | OpenRouter AI service with response caching                                                                              | `SharedAiModule`, `AiService`, `aiAttribution()`                                              |       ✅        |
 | [Auth](./src/auth/README.md)                     | `@lyrolab/nest-shared/auth`           | JWT/Keycloak authentication, roles and user provisioning                                                                 | `SharedAuthModule`, `JwtAuthGuard`, `RolesGuard`, `@Roles()`, `createUserProvisioningGuard()` |       ✅        |
-| [Bootstrap](./src/bootstrap/README.md)           | `@lyrolab/nest-shared/bootstrap`      | App setup (CORS, ValidationPipe, Swagger) and OpenAPI generation                                                         | `configureApp()`, `generateOpenApi()`, `buildSwaggerConfig()`                                 |       ✅        |
+| [Bootstrap](./src/bootstrap/README.md)           | `@lyrolab/nest-shared/bootstrap`      | App setup (CORS, ValidationPipe, Swagger)                                                                                | `configureApp()`, `parseCorsOrigins()`                                                        |       ✅        |
 | [Bull](./src/bull/README.md)                     | `@lyrolab/nest-shared/bull`           | BullMQ queue integration backed by Redis                                                                                 | `SharedBullModule`                                                                            |       ✅        |
 | [Cache](./src/cache/README.md)                   | `@lyrolab/nest-shared/cache`          | Redis-backed caching (preferred over raw Redis)                                                                          | `SharedCacheModule`                                                                           |       ✅        |
 | [CASL](./src/casl/README.md)                     | `@lyrolab/nest-shared/casl`           | nest-casl subject hooks and permission test helper                                                                       | `BaseHook`, `getAbilityFactory()`                                                             |       ❌        |
 | [Config](./src/config/README.md)                 | `@lyrolab/nest-shared/config`         | Fail-fast environment validation with class-validator                                                                    | `validateEnv()`, `registerConfig()`                                                           |       ❌        |
 | [Database](./src/database/README.md)             | `@lyrolab/nest-shared/database`       | TypeORM + PostgreSQL with isolated test databases and CLI source                                                         | `SharedDatabaseModule`, `TypeOrmExceptionFilter`, `createCliDataSource()`                     |       ✅        |
-| [ESLint](./src/eslint/README.md)                 | `@lyrolab/nest-shared/eslint`         | Shared ESLint config with custom architecture rules                                                                      | `nestArchitecturePlugin`                                                                      |       ❌        |
+| [ESLint](./src/eslint/README.md)                 | `@lyrolab/nest-shared/eslint`         | ESLint rules for architecture, DTOs, persisted models and AI calls                                                       | `nestArchitecturePlugin`                                                                      |       ❌        |
 | [Health](./src/health/README.md)                 | `@lyrolab/nest-shared/health`         | Health check endpoint via Terminus                                                                                       | `SharedHealthModule`                                                                          |       ❌        |
 | [Keycloak Admin](./src/keycloak-admin/README.md) | `@lyrolab/nest-shared/keycloak-admin` | Client-credentials Keycloak admin client for users: list, read, update, sign out, credentials, linked identities, delete | `KeycloakAdminModule`, `KeycloakAdminService`                                                 |       ✅        |
 | [Observability](./src/observability/README.md)   | `@lyrolab/nest-shared/observability`  | OpenTelemetry traces, metrics and logs over OTLP                                                                         | `startTelemetry()`                                                                            |       ✅        |
+| [OpenAPI](./src/openapi/README.md)               | `@lyrolab/nest-shared/openapi`        | Checked OpenAPI document generation, without a database                                                                  | `generateOpenApi()`, `createOpenApiDocument()`                                                |       ❌        |
 | [Oxfmt](./src/oxfmt/README.md)                   | `@lyrolab/nest-shared/oxfmt`          | Shared Oxfmt config in the Lyrolab Prettier style                                                                        | `lyrolabOxfmt`                                                                                |       ❌        |
-| [Oxlint](./src/oxlint/README.md)                 | `@lyrolab/nest-shared/oxlint`         | Shared type-aware Oxlint config                                                                                          | `lyrolabNest()`, `lyrolabPlugin`                                                              |       ❌        |
+| [Oxlint](./src/oxlint/README.md)                 | `@lyrolab/nest-shared/oxlint`         | Shared type-aware Oxlint config with the NestJS rules                                                                    | `lyrolabNest()`, `lyrolabPlugin`                                                              |       ❌        |
 | [Queue](./src/queue/README.md)                   | `@lyrolab/nest-shared/queue`          | Job processing with decorator-based processors and named queues                                                          | `SharedQueueModule`, `QueueService`, `@JobProcessor()`                                        |       ✅        |
 | [Rate Limit](./src/rate-limit/README.md)         | `@lyrolab/nest-shared/rate-limit`     | Redis-backed route rate limiting on `@nestjs/throttler`                                                                  | `SharedRateLimitModule`, `@RateLimit()`, `RedisThrottlerStorage`                              |       ✅        |
 | [Redis](./src/redis/README.md)                   | `@lyrolab/nest-shared/redis`          | Low-level Redis configuration                                                                                            | `SharedRedisModule`, `RedisConfig`                                                            |       ✅        |
 | [Storage](./src/storage/README.md)               | `@lyrolab/nest-shared/storage`        | Object storage on S3 or S3-compatible servers, in memory for tests                                                       | `SharedStorageModule`, `StorageService`, `InMemoryStorageService`                             |       ✅        |
+| [Testing](./src/testing/README.md)               | `@lyrolab/nest-shared/testing`        | Testing module with automatic mocks, and waiting for event listeners                                                     | `createTestingModule()`, `waitForEventListeners()`                                            |       ❌        |
 
 ## Quick Start
 
@@ -86,7 +88,7 @@ import { Injectable } from "@nestjs/common"
 import { Inject } from "@nestjs/common"
 import { CACHE_MANAGER } from "@nestjs/cache-manager"
 import { Cache } from "cache-manager"
-import { AiService } from "@lyrolab/nest-shared/ai"
+import { AiService, aiAttribution } from "@lyrolab/nest-shared/ai"
 import { QueueService } from "@lyrolab/nest-shared/queue"
 import { generateText } from "ai"
 
@@ -103,6 +105,7 @@ export class MyService {
     if (cached) return cached
 
     const result = await generateText({
+      ...aiAttribution({ functionId: "input.process", actor: "system" }),
       model: this.aiService.model,
       system: "You are a helpful assistant.",
       prompt: input,
@@ -147,6 +150,7 @@ npm run build
 
 # Run tests
 npm test
+npm run test:vitest # Vitest compatibility, on the built package
 npm run test:cov   # With coverage
 
 # Watch mode
@@ -182,6 +186,7 @@ npm run format        # Oxfmt
 npm run format:check  # Oxfmt, as CI runs it
 npx lint-staged       # Pre-commit checks
 npm test              # Jest
+npm run test:vitest   # Vitest compatibility
 ```
 
 Both tools use this package's own presets through its built `dist`, which `npm install` creates. After changing `src/oxlint` or `src/oxfmt`, run `npm run build` before linting.
@@ -192,6 +197,6 @@ This package uses **semantic-release** for automated publishing on the `main` br
 
 - `feat:` commits → minor version bump
 - `fix:` commits → patch version bump
-- `feat!:` or `fix!:` commits → major version bump
+- a `BREAKING CHANGE:` footer on either → major version bump (a `!` after the type is not recognized)
 
 See [CLAUDE.md](./CLAUDE.md) for detailed contribution conventions.
