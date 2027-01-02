@@ -68,11 +68,12 @@ function trackEmitter(emitter: EventEmitter2): void {
         const result = listener.apply(this, args)
         return result instanceof Promise ? trackRun(result) : result
       }
-      let onRun: (result?: unknown) => void = () => undefined
-      const completed = new Promise<unknown>((resolve) => (onRun = resolve))
-      const result = deferListener(listener, options, onRun).apply(this, args)
+      let complete: (result?: unknown) => void = () => undefined
+      const result = deferListener(listener, options, (value) =>
+        complete(value),
+      ).apply(this, args)
       if (result instanceof Promise) return trackRun(result)
-      void trackRun(completed)
+      void trackRun(new Promise<unknown>((resolve) => (complete = resolve)))
       return result
     }
     // EventEmitter2 compares this property when `off()` gets the original listener.

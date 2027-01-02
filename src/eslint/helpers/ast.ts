@@ -1,6 +1,10 @@
 // Type-only imports: the Oxlint plugin loads these rules in projects that do not install
 // ESLint, which `@typescript-eslint/utils` requires at runtime.
-import type { AST_NODE_TYPES, TSESTree } from "@typescript-eslint/utils"
+import type {
+  AST_NODE_TYPES,
+  TSESLint,
+  TSESTree,
+} from "@typescript-eslint/utils"
 
 type NodeOf<T extends `${AST_NODE_TYPES}`> = {
   [K in AST_NODE_TYPES]: `${K}` extends T
@@ -21,28 +25,10 @@ const NAMESPACE = "*"
 
 /** Resolves local names, aliases and namespace members to what the file imports. */
 export class FileImports {
-  private readonly symbols = new Map<string, ImportedSymbol>()
-
-  constructor(program: TSESTree.Program) {
-    for (const statement of program.body) {
-      if (!isNode(statement, "ImportDeclaration")) continue
-      const source = statement.source.value
-      for (const specifier of statement.specifiers) {
-        if (isNode(specifier, "ImportNamespaceSpecifier")) {
-          this.symbols.set(specifier.local.name, { source, name: NAMESPACE })
-        } else if (isNode(specifier, "ImportSpecifier")) {
-          const { imported } = specifier
-          const name = isNode(imported, "Identifier")
-            ? imported.name
-            : imported.value
-          this.symbols.set(specifier.local.name, { source, name })
-        }
-      }
-    }
-  }
+  constructor(private readonly sourceCode: Readonly<TSESLint.SourceCode>) {}
 
   resolve(node: TSESTree.Node): ImportedSymbol | undefined {
-    if (isNode(node, "Identifier")) return this.symbols.get(node.name)
+    if (isNode(node, "Identifier")) return this.resolveIdentifier(node)
     if (
       !isNode(node, "MemberExpression") ||
       !isNode(node.object, "Identifier") ||
@@ -50,10 +36,38 @@ export class FileImports {
     ) {
       return undefined
     }
-    const namespace = this.symbols.get(node.object.name)
+    const namespace = this.resolveIdentifier(node.object)
     return namespace?.name === NAMESPACE
       ? { source: namespace.source, name: node.property.name }
       : undefined
+  }
+
+  private resolveIdentifier(
+    identifier: TSESTree.Identifier,
+  ): ImportedSymbol | undefined {
+    const specifier = this.findVariable(identifier)?.defs[0]?.node
+    if (!isNode(specifier?.parent, "ImportDeclaration")) return undefined
+    const source = specifier.parent.source.value
+    if (isNode(specifier, "ImportNamespaceSpecifier")) {
+      return { source, name: NAMESPACE }
+    }
+    if (!isNode(specifier, "ImportSpecifier")) return undefined
+    const { imported } = specifier
+    return {
+      source,
+      name: isNode(imported, "Identifier") ? imported.name : imported.value,
+    }
+  }
+
+  private findVariable(identifier: TSESTree.Identifier) {
+    let scope: TSESLint.Scope.Scope | null =
+      this.sourceCode.getScope(identifier)
+    while (scope) {
+      const variable = scope.set.get(identifier.name)
+      if (variable) return variable
+      scope = scope.upper
+    }
+    return undefined
   }
 
   resolveDecorator({

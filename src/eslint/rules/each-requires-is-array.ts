@@ -37,7 +37,7 @@ export const eachRequiresIsArray: TSESLint.RuleModule<"missingIsArray"> = {
   },
   defaultOptions: [],
   create(context) {
-    const imports = new FileImports(context.sourceCode.ast)
+    const imports = new FileImports(context.sourceCode)
     return {
       PropertyDefinition(node) {
         const validators = node.decorators.filter(

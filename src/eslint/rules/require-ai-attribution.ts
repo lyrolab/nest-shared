@@ -72,7 +72,7 @@ export const requireAiAttribution: TSESLint.RuleModule<
   },
   defaultOptions: [],
   create(context) {
-    const imports = new FileImports(context.sourceCode.ast)
+    const imports = new FileImports(context.sourceCode)
     return {
       CallExpression(node) {
         const symbol = imports.resolve(node.callee)

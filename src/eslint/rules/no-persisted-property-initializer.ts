@@ -28,7 +28,7 @@ export const noPersistedPropertyInitializer: TSESLint.RuleModule<"initializer"> 
     },
     defaultOptions: [],
     create(context) {
-      const imports = new FileImports(context.sourceCode.ast)
+      const imports = new FileImports(context.sourceCode)
       return {
         PropertyDefinition(node) {
           if (node.static || !node.value) return

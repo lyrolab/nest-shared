@@ -5,6 +5,7 @@ import { createTestingModule, waitForEventListeners } from "."
 import {
   DeferredListener,
   DeferredRequestScopedListener,
+  later,
   OrderListener,
   OrderRepository,
   OrderService,
@@ -140,6 +141,27 @@ describe("createTestingModule", () => {
 
       await expect(waitForEventListeners(module)).rejects.toThrow("deferred")
       await expect(waitForEventListeners(module)).resolves.toBeUndefined()
+    })
+
+    it("leaves no unhandled rejection once it reported a promisified listener", async () => {
+      module = await createTestingModule({
+        providers: [DeferredListener],
+      }).compile()
+      await module.init()
+      const onUnhandled = jest.fn()
+      process.on("unhandledRejection", onUnhandled)
+
+      try {
+        module.get(EventEmitter2).emit("promisified.failed")
+        await expect(waitForEventListeners(module)).rejects.toThrow(
+          "promisified",
+        )
+        await later()
+      } finally {
+        process.off("unhandledRejection", onUnhandled)
+      }
+
+      expect(onUnhandled).not.toHaveBeenCalled()
     })
 
     it("waits for deferred request-scoped listeners", async () => {

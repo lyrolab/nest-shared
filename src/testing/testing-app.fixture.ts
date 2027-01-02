@@ -97,6 +97,16 @@ export class DeferredListener {
     await later()
     throw new Error("deferred")
   }
+
+  @OnEvent("promisified.failed", {
+    async: true,
+    promisify: true,
+    suppressErrors: false,
+  })
+  async onPromisifiedFailed() {
+    await later()
+    throw new Error("promisified")
+  }
 }
 
 @Injectable({ scope: Scope.REQUEST })

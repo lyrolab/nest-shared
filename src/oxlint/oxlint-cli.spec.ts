@@ -33,6 +33,15 @@ export const ofUnion = [...union]
 export const ofString = [...text]
 `
 
+const SHADOWED_ATTRIBUTION = `
+import { embed } from "ai"
+import { aiAttribution as attribute } from "@lyrolab/nest-shared/ai"
+
+export const attributed = () => embed({ ...attribute({}) })
+export const shadowed = (attribute: () => object) =>
+  embed({ ...attribute() })
+`
+
 describe("the built preset in the Oxlint CLI", () => {
   let dir: string
 
@@ -101,6 +110,25 @@ describe("the built preset in the Oxlint CLI", () => {
         .map(({ labels }) => labels[0].span.line)
         .sort((a, b) => a - b),
     ).toEqual(reported)
+  })
+
+  it("resolves the attribution helper through its lexical scope", () => {
+    writeFileSync(join(dir, "sample.dto.ts"), SHADOWED_ATTRIBUTION)
+    writeFileSync(
+      join(dir, "oxlint.config.mts"),
+      `import { lyrolabNest } from "@lyrolab/nest-shared/oxlint"
+       export default {
+         extends: [lyrolabNest()],
+         rules: { "lyrolab/require-ai-attribution": "error" },
+       }`,
+    )
+
+    const { diagnostics } = JSON.parse(runOxlint()) as {
+      diagnostics: { code: string; labels: { span: { line: number } }[] }[]
+    }
+    expect(
+      diagnostics.map(({ code, labels }) => [code, labels[0].span.line]),
+    ).toEqual([["lyrolab(require-ai-attribution)", 7]])
   })
 
   it("reports the NestJS rules and misused spreads", () => {

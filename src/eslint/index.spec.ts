@@ -135,6 +135,14 @@ ruleTester.run(
        })`,
       `import { generateText } from "./ai"
        generateText({ model })`,
+      `import { generateText } from "ai"
+       const run = (generateText) => generateText({ model })`,
+      `import { embed } from "ai"
+       import { aiAttribution as attribute } from "@lyrolab/nest-shared/ai"
+       const run = (actor) => {
+         { const attribute = 1 }
+         return embed({ model, ...attribute({ functionId: "search", actor }) })
+       }`,
       `import { tool } from "ai"
        tool({})`,
     ],
@@ -163,6 +171,18 @@ ruleTester.run(
         code: `import { embed } from "ai"
                import { aiAttribution } from "./local"
                embed({ model, ...aiAttribution(who) })`,
+        errors: [{ messageId: "missing" }],
+      },
+      {
+        code: `import { embed } from "ai"
+               import { aiAttribution as attribute } from "@lyrolab/nest-shared/ai"
+               const run = (attribute) => embed({ model, ...attribute(who) })`,
+        errors: [{ messageId: "missing" }],
+      },
+      {
+        code: `import { embed } from "ai"
+               import * as shared from "@lyrolab/nest-shared/ai"
+               const run = (shared) => embed({ model, ...shared.aiAttribution(who) })`,
         errors: [{ messageId: "missing" }],
       },
       {
