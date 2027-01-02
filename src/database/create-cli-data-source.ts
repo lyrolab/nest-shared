@@ -1,6 +1,7 @@
 import { DynamicModule, Type } from "@nestjs/common"
 import { NestFactory } from "@nestjs/core"
 import { DataSource } from "typeorm"
+import { assertUniqueMigrationTimestamps } from "./unique-migration-timestamps"
 
 export async function createCliDataSource(
   appModule: Type | DynamicModule,
@@ -11,6 +12,7 @@ export async function createCliDataSource(
     logger: ["error", "warn"],
   })
   const dataSource = app.get(DataSource)
+  await assertUniqueMigrationTimestamps(dataSource.options.migrations)
   // The TypeORM CLI initializes the data source itself and refuses one that is
   // already connected.
   if (dataSource.isInitialized) await dataSource.destroy()

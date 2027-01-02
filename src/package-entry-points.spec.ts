@@ -3,6 +3,7 @@ import { join } from "node:path"
 
 type PackageManifest = {
   exports: Record<string, { types: string }>
+  peerDependenciesMeta: Record<string, { optional: boolean }>
   typesVersions: Record<string, Record<string, string[]>>
 }
 
@@ -24,5 +25,12 @@ describe("package entry points", () => {
     )
 
     expect(manifest.typesVersions["*"]).toEqual(fromExports)
+  })
+
+  it("leaves TypeORM out of applications that do not use it", () => {
+    expect(manifest.peerDependenciesMeta).toMatchObject({
+      "@nestjs/typeorm": { optional: true },
+      typeorm: { optional: true },
+    })
   })
 })

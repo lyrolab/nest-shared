@@ -217,4 +217,4 @@ Metrics (counters, histograms) are not emitted by this module — consumers deri
 
 ## HTTP surface
 
-`POST /queue/add` (`{ name, data? }`) enqueues a job through the same name-based routing. The route carries no authentication of its own: protect it, or remove it with `controller: false`.
+`POST /queue/add` (`{ name, data? }`) enqueues a job through the same name-based routing. The route carries no authentication of its own: protect it with a global guard, or remove it with `controller: false`. [`generateOpenApi()`](../openapi/README.md) fails on an application that does neither.

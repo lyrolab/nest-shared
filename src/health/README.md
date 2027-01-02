@@ -60,10 +60,10 @@ TerminusModule.forRoot({ gracefulShutdownTimeoutMs: 1000 })
 
 ## Notes
 
-- The `/health` endpoint is automatically excluded from authentication by `JwtAuthGuard` (from the auth module), so you don't need to mark it `@Public()`.
+- The route is marked `@Public()`, so `JwtAuthGuard` lets it through and `generateOpenApi()` accepts it without a guard.
 - `gracefulShutdownTimeoutMs: 1000` means Terminus will allow 1 second for ongoing health checks to complete during shutdown.
 
 ## Related Modules
 
 - [Database](../database/README.md) — required for the DB health check to work
-- [Auth](../auth/README.md) — `JwtAuthGuard` auto-excludes `/health`
+- [Auth](../auth/README.md) — `@Public()` and the `JwtAuthGuard` that reads it

@@ -2,6 +2,7 @@ import { Body, Controller, Get, Module, Post } from "@nestjs/common"
 import { ConfigModule } from "@nestjs/config"
 import { ApiProperty } from "@nestjs/swagger"
 import { IsString } from "class-validator"
+import { Public } from "../auth/decorators/public.decorator"
 
 export class GreetingDto {
   @ApiProperty()
@@ -9,6 +10,7 @@ export class GreetingDto {
   name!: string
 }
 
+@Public()
 @Controller("greetings")
 export class GreetingController {
   @Get()

@@ -15,6 +15,7 @@ npm install ai@^7 @ai-sdk/provider@^4 @openrouter/ai-sdk-provider@^3
 - OpenRouter embedding models
 - Type-safe AI model interactions
 - Configurable model selection
+- Attribution of each call to a feature and an actor
 
 ## Usage
 
@@ -83,6 +84,36 @@ const { embedding } = await embed({
 `buildEmbeddingModel({ model?, settings? })` returns an `EmbeddingModelV4`. `settings` is passed through as `OpenRouterEmbeddingSettings`. Embeddings are not cached.
 
 The package is CommonJS; `ai` v7 is ESM-only and is loaded through Node's `require(esm)` support (Node >= 22).
+
+## Attribution
+
+`aiAttribution({ functionId, actor })` says what an AI SDK call is for and who it is for:
+
+```typescript
+import { aiAttribution } from "@lyrolab/nest-shared/ai"
+import { generateText } from "ai"
+
+const { text } = await generateText({
+  ...aiAttribution({ functionId: "note.summarize", actor: `user:${userId}` }),
+  model: this.aiService.model,
+  prompt,
+})
+```
+
+It returns the SDK's own options, `telemetry: { functionId, includeRuntimeContext: { actor: true } }` and `runtimeContext: { actor }`. They reach the telemetry integrations registered in the application with the SDK's `registerTelemetry()`, such as the OpenTelemetry one of `@ai-sdk/otel`; without an integration they are not recorded anywhere. They are not sent to the model provider and do not change the response cache key.
+
+- `functionId` names the feature, e.g. `note.summarize`.
+- `actor` names a user, e.g. `user:42`, or the process behind the call, e.g. `cron:digest`.
+
+A call with its own `telemetry` or `runtimeContext` writes the fields out, because a second key replaces the spread one.
+
+`generateObject` and `streamObject` take no `runtimeContext`. Use `generateText` and `streamText` with `output: Output.object({ schema })`.
+
+The opt-in `require-ai-attribution` rule of the [Oxlint](../oxlint/README.md) and [ESLint](../eslint/README.md) modules refuses a call without both fields:
+
+```javascript
+lyrolabNest({ rules: { "lyrolab/require-ai-attribution": "error" } })
+```
 
 ## Configuration
 

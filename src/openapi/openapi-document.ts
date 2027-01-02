@@ -13,6 +13,8 @@ export type OpenApiDocumentOptions = {
   bearerAuth?: boolean
   customize?: (builder: DocumentBuilder) => DocumentBuilder
   documentOptions?: SwaggerDocumentOptions
+  /** Edits the document in place, after everything else. */
+  transform?: (document: OpenAPIObject) => void
 }
 
 export function buildSwaggerConfig(
@@ -40,5 +42,6 @@ export function createOpenApiDocument(
   if (options.bearerAuth) {
     document.security = [{ bearer: [] }]
   }
+  options.transform?.(document)
   return document
 }

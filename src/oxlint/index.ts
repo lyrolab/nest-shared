@@ -36,7 +36,7 @@ export interface LyrolabNestOxlintOptions {
   overrides?: OxlintOverride[]
 }
 
-/** The `lyrolab` JS plugin: `lyrolab/restricted-syntax`, a port of `no-restricted-syntax`. */
+/** The `lyrolab` JS plugin: the NestJS rules and `lyrolab/restricted-syntax`, a port of `no-restricted-syntax`. */
 export const lyrolabPlugin = {
   name: "lyrolab",
   specifier: join(__dirname, "plugin.js"),
@@ -72,11 +72,13 @@ export function lyrolabNest({
         ...typeCheckedRules,
         "typescript/no-floating-promises": "warn",
         "typescript/no-unsafe-argument": "warn",
+        // Spreading a string is the idiomatic way to count its code points.
+        "typescript/no-misused-spread": ["error", { allow: ["string"] }],
       }),
       "typescript/no-explicit-any": "off",
-      // TypeORM entities and DTOs are plain data classes: spreading one into a partial is the
-      // idiomatic copy, and spreading a string is the idiomatic way to count code points.
-      "typescript/no-misused-spread": "off",
+      "lyrolab/dto-property-type-annotation": "error",
+      "lyrolab/each-requires-is-array": "error",
+      "lyrolab/no-persisted-property-initializer": "error",
       ...rules,
     },
     overrides: [

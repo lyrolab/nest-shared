@@ -1,6 +1,6 @@
 # Nest Shared — `@lyrolab/nest-shared`
 
-A collection of shared NestJS modules published to npm as `@lyrolab/nest-shared`. Provides reusable infrastructure components (AI, Auth, Bootstrap, Bull/Queue, Cache, Database, ESLint, Health, Oxfmt, Oxlint, Rate Limit, Redis, Storage) used across LyroLab projects.
+A collection of shared NestJS modules published to npm as `@lyrolab/nest-shared`. Provides reusable infrastructure components (AI, Auth, Bootstrap, Bull/Queue, Cache, Database, ESLint, Health, OpenAPI, Oxfmt, Oxlint, Rate Limit, Redis, Storage, Testing) used across LyroLab projects.
 
 ## Repository Structure
 
@@ -15,12 +15,14 @@ nest-shared/
 │   ├── database/     # TypeORM + PostgreSQL connections
 │   ├── eslint/       # Shared ESLint config + custom rules
 │   ├── health/       # Health check endpoint (Terminus)
+│   ├── openapi/      # Checked OpenAPI document generation
 │   ├── oxfmt/        # Shared Oxfmt config
-│   ├── oxlint/       # Shared Oxlint config + restricted-syntax JS plugin
+│   ├── oxlint/       # Shared Oxlint config + JS plugin
 │   ├── queue/        # Job processing with decorators
 │   ├── rate-limit/   # Redis-backed route rate limiting
 │   ├── redis/        # Low-level Redis config
-│   └── storage/      # Object storage on S3, in memory for tests
+│   ├── storage/      # Object storage on S3, in memory for tests
+│   └── testing/      # Testing module with automatic mocks, event listener waiting
 ├── package.json      # Exports map — each module has its own entry
 ├── oxlint.config.mts # Oxlint config of this repo (own preset, from dist)
 ├── oxfmt.config.mts  # Oxfmt config of this repo (own preset, from dist)
@@ -55,7 +57,7 @@ nest-shared/
 - TypeScript, NestJS conventions.
 - Use `@nestjs/common` decorators and patterns.
 - Dynamic modules use `forRoot()` / `forRootAsync()` / `forTest()` naming.
-- Tests use Jest and live alongside source files (`*.spec.ts`).
+- Tests use Jest and live alongside source files (`*.spec.ts`). `*.vitest.ts` files run with Vitest and cover what consumers use from Vitest or ESM-only packages.
 
 ### Comments
 
@@ -75,7 +77,7 @@ Use [Conventional Commits](https://www.conventionalcommits.org/):
 
 - `feat: ...` — minor release (new feature)
 - `fix: ...` — patch release (bug fix)
-- `feat!: ...` or `fix!: ...` — major release (breaking change)
+- a `BREAKING CHANGE: ...` footer on either — major release, through the `breaking` rule of `.releaserc.json`. A `!` after the type is not recognized and releases nothing.
 - `chore:`, `docs:`, `refactor:`, `test:`, `style:` — no release
 
 ### Release Workflow
@@ -101,6 +103,7 @@ npm run build
 
 # Test
 npm test
+npm run test:vitest
 
 # Lint and format (add :check for the read-only CI variants)
 npm run lint

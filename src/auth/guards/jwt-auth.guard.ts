@@ -17,8 +17,7 @@ export class JwtAuthGuard extends AuthGuard("jwt") {
     ])
     if (isPublic) return true
 
-    // /health is served by an external module we can't decorate with @Public();
-    // allow it by exact path only, never a prefix.
+    // Probes carry no token, whichever controller serves /health. Exact path only, never a prefix.
     const request = context.switchToHttp().getRequest<Request>()
     if (request.path === "/health") return true
 

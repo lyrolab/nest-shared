@@ -20,13 +20,17 @@ import {
 import { captureTestDatabaseBase } from "./helpers/test-database-recovery-input"
 import { TestDatabaseSession } from "./helpers/test-database-session"
 import { TestDatabaseRecoveryError } from "./test-database-recovery-error"
+import {
+  assertUniqueMigrationTimestamps,
+  assertUniqueTimestamps,
+} from "./unique-migration-timestamps"
 
 const ENTITIES_PATH = "**/*.entity.{ts,js}"
 const MIGRATIONS_PATH = "dist/migrations/**/*.{ts,js}"
 
-type SharedDatabaseModuleOptions = {
-  entities?: string[]
-  migrations?: string[]
+export type SharedDatabaseModuleOptions = {
+  entities?: DataSourceOptions["entities"]
+  migrations?: DataSourceOptions["migrations"]
 }
 
 export interface TestDatabaseInvocation {
@@ -301,6 +305,7 @@ export class SharedDatabaseModule {
       })
       this.sources.add(source)
       await source.initialize()
+      assertUniqueTimestamps(source.migrations)
       if (this.testOptions!.migrationsRun) await source.runMigrations()
       if (options.synchronize) await source.synchronize()
       if (!this.lease?.healthy) throw new Error("Test database lease was lost")
@@ -535,17 +540,23 @@ export class SharedDatabaseModule {
     this.cleanupRequired = false
   }
 
-  private static createProductionConfiguration(
+  private static async createProductionConfiguration(
     configService: ConfigService,
     options: SharedDatabaseModuleOptions,
-  ): TypeOrmModuleOptions {
+  ): Promise<TypeOrmModuleOptions> {
+    const migrations = options.migrations || [
+      join(findMainPath(), MIGRATIONS_PATH),
+    ]
+    // Checked here because TypeOrmModule retries every error of the connection itself.
+    await assertUniqueMigrationTimestamps(migrations)
     return {
       type: "postgres",
       url: configService.get("DATABASE_URL"),
-      entities: options.entities || [
-        join(findMainPath(), "dist", ENTITIES_PATH),
-      ],
-      migrations: options.migrations || [join(findMainPath(), MIGRATIONS_PATH)],
+      // `autoLoadEntities` only extends an array and discards a map.
+      entities: options.entities
+        ? Object.values(options.entities)
+        : [join(findMainPath(), "dist", ENTITIES_PATH)],
+      migrations,
       synchronize: false,
       autoLoadEntities: true,
     }
