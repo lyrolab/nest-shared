@@ -1,7 +1,8 @@
 import { BullModule, getQueueToken } from "@nestjs/bullmq"
 import { Test } from "@nestjs/testing"
 import { Queue, Telemetry } from "bullmq"
-import { QueueController } from "./controllers/queue.controller"
+import { agent as request } from "supertest"
+import { App } from "supertest/types"
 import { BaseQueueProcessor } from "./processors/base-queue.processor"
 import { DEFAULT_QUEUE, WORKER_METADATA_KEY } from "./queue.constants"
 import { JobRunnerService } from "./services/job-runner.service"
@@ -116,13 +117,6 @@ describe("SharedQueueModule", () => {
           }),
         ),
       ).toEqual(["QueueProcessor_default", "QueueProcessor_notifications"])
-    })
-
-    it("exposes the HTTP route unless told not to", () => {
-      expect(SharedQueueModule.forRoot().controllers).toEqual([QueueController])
-      expect(
-        SharedQueueModule.forRoot({ controller: false }).controllers,
-      ).toEqual([])
     })
 
     it("names the default queue as configured", () => {
@@ -299,6 +293,49 @@ describe("SharedQueueModule", () => {
           findProcessorClass(dynamicModule, "QueueProcessor_default"),
         ),
       ).toBeInstanceOf(BaseQueueProcessor)
+    })
+
+    describe.each([
+      [
+        "forRoot",
+        (controller?: boolean) =>
+          SharedQueueModule.forRoot({ workers: false, controller }),
+      ],
+      [
+        "forRootAsync",
+        (controller?: boolean) =>
+          SharedQueueModule.forRootAsync({
+            workers: false,
+            controller,
+            useFactory: () => ({}),
+          }),
+      ],
+    ])("POST /queue/add with %s", (_form, createModule) => {
+      it.each([
+        [404, undefined],
+        [404, false],
+        [201, true],
+      ])("answers %i when `controller` is %s", async (status, controller) => {
+        const testingModule = await compileModule(createModule(controller), [
+          DEFAULT_QUEUE,
+        ])
+        const add = jest
+          .spyOn(testingModule.get(QueueService), "add")
+          .mockResolvedValue(undefined as never)
+        const app = testingModule.createNestApplication()
+        await app.init()
+
+        try {
+          await request(app.getHttpServer() as App)
+            .post("/queue/add")
+            .send({ name: "refresh" })
+            .expect(status)
+        } finally {
+          await app.close()
+        }
+
+        expect(add).toHaveBeenCalledTimes(controller ? 1 : 0)
+      })
     })
 
     it("gives the default queue's worker the module concurrency under a custom name", async () => {
