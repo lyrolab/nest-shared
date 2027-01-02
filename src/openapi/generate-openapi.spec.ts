@@ -172,6 +172,14 @@ describe("generateOpenApi", () => {
           oneOf: [{ type: "string" }, { $ref: getSchemaPath(ChildDto) }],
         })
         union!: unknown
+
+        @ApiProperty({
+          anyOf: [
+            { $ref: getSchemaPath(ChildDto) },
+            { type: "object", nullable: true, enum: [null] },
+          ],
+        })
+        childOrNull!: ChildDto | null
       }
       class FilterDto {
         @ApiProperty()
