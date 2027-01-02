@@ -20,6 +20,8 @@ const SHAPE_KEYWORDS = [
   "oneOf",
   "anyOf",
   "allOf",
+  "enum",
+  "const",
 ]
 
 const isObject = (value: unknown): value is JsonObject =>
